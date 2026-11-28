@@ -54,6 +54,7 @@ export function recoveryNote(session) {
 	for (const claim of claims) {
 		const revision = claim.projectId != null ? session.contextRevision?.[claim.projectId] : undefined;
 		const parts = [
+			claim.attempt ? `attempt ${JSON.stringify(claim.attempt)} (send unchanged on execution writes)` : null,
 			claim.subtasks?.total ? `subtasks ${claim.subtasks.done}/${claim.subtasks.total} done` : null,
 			revision !== undefined ? `context revision ${revision}` : null,
 			claim.expiresAt ? `lease until ${clock(claim.expiresAt)}` : null,

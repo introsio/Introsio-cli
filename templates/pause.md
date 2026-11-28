@@ -12,7 +12,7 @@ Be fast and do only this — no new work, no refactoring. If you are cut off par
    - git status --porcelain            → dirtyFiles (the paths only)
    Never commit, stash, reset or clean anything for a plain pause: the unfinished files stay exactly where they are.
 4. Only with --release: commit the task's work on its own branch (create introsio/<taskId> first if you are on the default branch), push it if the project has a GitHub repository, and record it with updateTask { taskId, workerId, outcome: { branch } }. If you cannot commit cleanly, pause without release instead and say why.
-5. For each task: pauseTask { taskId, workerId, agentName, release (only with --release), completedSubtasks: [the ids from step 2], handoff: {
+5. For each task: pauseTask { taskId, workerId, workerSession (the private protocol v2 credential), attempt (the object returned by its claim), agentName, release (only with --release), completedSubtasks: [the ids from step 2], handoff: {
      reason: "usage_limit" | "context" | "user" | "other",
      subtaskId: the subtask you were on,
      note: written for someone who has NONE of your conversation — what is finished, what is half done and exactly how far (function, file:line, the failing test), what you were about to do, anything you tried that did not work, and the user's note if they gave one,

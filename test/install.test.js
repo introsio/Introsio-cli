@@ -100,7 +100,7 @@ test('running setup twice adds everything once and keeps foreign config', () => 
 	}
 	// Each command carries its own procedure and its own argument hint.
 	assert.match(read(path.join(home, '.claude', 'commands', 'introsio-pause.md')), /argument-hint: \[--release\][\s\S]*pauseTask \{ taskId, workerId/);
-	assert.match(read(path.join(home, '.claude', 'commands', 'introsio-resume.md')), /claimTask \{ taskId, workerId, resume: true \}/);
+	assert.match(read(path.join(home, '.claude', 'commands', 'introsio-resume.md')), /claimTask \{ taskId, workerId, workerSession, resume: true \}/);
 	assert.match(read(path.join(home, '.gemini', 'commands', 'introsio-resume.toml')), /What to resume: \{\{args\}\}/);
 	assert.match(read(path.join(vscodeUserDir(home), 'prompts', 'introsio-pause.prompt.md')), /\$\{input:args:/);
 });
@@ -243,6 +243,7 @@ test('the execute toolset has every tool the kit commands name', () => {
 	for (const template of ['execute.md', 'pause.md', 'resume.md']) {
 		const text = read(path.join(KIT, 'templates', template));
 		for (const [, name] of text.matchAll(/\b((?:get|update|claim|complete|pause|record)[A-Z][A-Za-z]+)\b/g)) {
+			if (name === 'claimKey') continue; // Request field in the claim protocol, rather than a tool.
 			assert.ok(tools.has(name), `${template} names ${name}, which the execute toolset does not load`);
 		}
 	}

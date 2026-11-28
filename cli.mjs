@@ -19,6 +19,11 @@ import { runGateCommand } from './hook/features/gates.mjs';
 import { listLocalPauses, removeLocalPause } from './hook/features/pause.mjs';
 import { sessionIsLive } from './hook/features/workerId.mjs';
 import { treeKey, WAIT_STEP_SEC } from './hook/features/parallel.mjs';
+import { readRunner, registerRunner } from './runner/agentRegistry.mjs';
+import { linkProject, readProjectLink, verifyProjectLink } from './runner/projectLinks.mjs';
+import { listWorkspaces } from './runner/workspaceManager.mjs';
+import { reconcileWorkspaces } from './runner/workspaceRecovery.mjs';
+import { discoverProviders } from './runner/providers/index.mjs';
 
 const KIT_SOURCE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_URL = 'https://api.introsio.app/mcp?toolset=developer';
@@ -573,6 +578,24 @@ function doctor(flags) {
 	if (problems) process.exitCode = 1;
 }
 
+async function runner(positional, flags) {
+	const action = positional[1];
+	if (!['init', 'status'].includes(action) || positional.length !== 2) {
+		return fail('usage: int runner init|status [--json]');
+	}
+	const record = action === 'init' ? await registerRunner() : readRunner();
+	if (flags.json) return out(JSON.stringify({ registered: Boolean(record), ...record }));
+	if (!record) return out('Local runner is unregistered. Run int runner init.');
+	return out(`Local runner ${record.runnerId} on ${record.hostname} (${record.platform}/${record.arch})`);
+}
+
+async function projectLink(positional, flags) {
+	const [, action, id] = positional;
+	if (positional.length !== 3 || !['link', 'inspect', 'verify'].includes(action)) return fail('usage: int project link <id> --root <repo> --repository <owner/name> | inspect|verify <id>');
+	const record = action === 'link' ? await linkProject({ id, root: flags.root, repository: flags.repository }) : action === 'verify' ? verifyProjectLink(id) : readProjectLink(id);
+	return out(JSON.stringify(record ?? { linked: false }, null, flags.json ? 0 : 2));
+}
+
 function help() {
 	out(`int ${VERSION} — the Introsio agent kit: connect coding agents to Introsio and keep it updated while they execute
 
@@ -587,10 +610,16 @@ function help() {
   int claims | claims clear        tasks your agents hold on this computer
   int stats [--since 7d] [--project <id>] [--json]
   int paused [--prune [--days 30]] work paused or interrupted on this computer, and how to resume it
+  int project link <id> --root <repo> --repository <owner/name>
+  int project inspect|verify <id> [--json]
+  int agent list [--json]         discover supported manual coding-agent adapters
+  int workspace list|reconcile [--json]     inspect managed attempts without deleting work
+  int runner init|status [--json]  create or inspect this computer's local runner identity
 
   int worktree add <name> [--base <ref>] [--branch <b>] [--dir <path>]
                                    a folder of its own for one more parallel agent (branch agent/<name>)
   int worktree list | remove <name> [--force]
+  int workspace watch <attempt> [--provider codex] [--api <base-url>] [--once] [--new-session]
   int wait <seconds | ISO time> [--max 240]
                                    what an agent runs when other workers hold the ready work, before claiming again
   int print-execute | print-pause | print-resume
@@ -624,6 +653,20 @@ async function run(command, positional, flags) {
 			case 'claims': return claims(positional);
 			case 'stats': return stats(flags);
 			case 'paused': return paused(flags);
+			case 'runner': return runner(positional, flags);
+			case 'project': return projectLink(positional, flags);
+			case 'agent': {
+				if (positional.length !== 2 || positional[1] !== 'list') return fail('usage: int agent list [--json]');
+				return out(JSON.stringify(discoverProviders(), null, flags.json ? 0 : 2));
+			}
+			case 'workspace': {
+                if (positional[1] === 'watch') {
+                    const { watchManagedActivity } = await import('./runner/managedActivity.mjs');
+                    return out(JSON.stringify(await watchManagedActivity(positional[2], flags)));
+                }
+				if (positional.length !== 2 || !['list','reconcile'].includes(positional[1])) return fail('usage: int workspace list|reconcile [--json]');
+				return out(JSON.stringify(positional[1] === 'reconcile' ? await reconcileWorkspaces() : listWorkspaces(), null, flags.json ? 0 : 2));
+			}
 			case 'worktree': case 'worktrees': return worktree(positional, flags);
 			case 'wait': return wait(positional, flags);
 			case 'print-execute': case 'print-pause': case 'print-resume': {

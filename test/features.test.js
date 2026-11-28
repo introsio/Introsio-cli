@@ -15,6 +15,23 @@ const tests = [];
 const test = (name, fn) => tests.push({ name, fn });
 const NOW = Date.parse('2026-10-29T12:00:00Z');
 
+test('claim attempts survive normalization and compaction recovery; stale attempts end ownership', () => {
+	const attempt = { attemptId: 'server-attempt', fence: 7, generation: 2 };
+	const s = emptySession('attempt', 'claude', NOW);
+	const data = { ...claimPacket(), attempt };
+	applyIntrosioResult(s, { name: 'claimTask', args: {}, result: { ok: true, data } }, NOW);
+	assert.deepEqual(s.claims[data.task.id].attempt, attempt);
+	assert.ok(recoveryNote(s).includes(JSON.stringify(attempt)));
+	applyIntrosioResult(s, { name: 'completeTask', args: { taskId: data.task.id }, result: {
+		ok: false, data: { status: 409, code: 'ATTEMPT_REQUIRED' },
+	} }, NOW);
+	assert.ok(s.claims[data.task.id], 'a missing proof can be corrected with the saved attempt');
+	applyIntrosioResult(s, { name: 'completeTask', args: { taskId: data.task.id }, result: {
+		ok: false, data: { status: 409, code: 'STALE_ATTEMPT' },
+	} }, NOW);
+	assert.equal(s.claims[data.task.id], undefined);
+});
+
 const fakeGit = (over = {}) => ({
 	root: () => '/repo', branch: () => 'feature/x', defaultBranch: () => 'main', dirty: () => [], upstream: () => 'origin/feature/x',
 	aheadOfUpstream: () => 0, head: () => 'abc', diff: () => '', run: () => ({ ok: true, out: '' }), ...over,

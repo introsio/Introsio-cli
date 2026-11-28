@@ -56,6 +56,7 @@ function lostClaim(session, { name, args = {}, result }) {
 	if (Number(data.status) === 404) return true;
 	// The person reset the project's execution while this session held the task (its work no longer counts).
 	if (data.code === REVOKED_BY_RESET) return true;
+	if (data.code === 'STALE_ATTEMPT' || data.code === 'STALE_LEASE') return true;
 	const holder = data.claimedBy?.workerId ?? data.details?.claimedBy?.workerId;
 	return Number(data.status) === 409 && !!holder && holder !== claim.workerId && holder !== args.workerId;
 }
@@ -63,6 +64,7 @@ function lostClaim(session, { name, args = {}, result }) {
 const lostReason = (data) => {
 	if (Number(data.status) === 404) return 'the task no longer exists';
 	if (data.code === REVOKED_BY_RESET) return "the project's execution was reset, so that work no longer counts";
+	if (data.code === 'STALE_ATTEMPT' || data.code === 'STALE_LEASE') return 'the execution attempt is stale or its lease expired';
 	return `worker ${data.claimedBy?.workerId ?? data.details?.claimedBy?.workerId} holds it now`;
 };
 
@@ -109,6 +111,7 @@ export function applyIntrosioResult(session, { name, args = {}, result }, now) {
 				taskId: id,
 				title: data.task.title ?? previous?.title ?? id,
 				workerId: data.workerId ?? previous?.workerId ?? null,
+				attempt: data.attempt ?? null,
 				projectId,
 				claimedAt: previous?.claimedAt ?? now,
 				lastWriteAt: now,
@@ -147,6 +150,7 @@ export function applyIntrosioResult(session, { name, args = {}, result }, now) {
 				const expiresAt = time(data.task.claim?.expiresAt);
 				session.claims[id] = {
 					taskId: id, title: data.task.title ?? id, workerId: data.task.claim?.workerId ?? args.workerId ?? null,
+					attempt: data.attempt ?? null,
 					projectId, claimedAt: now, lastWriteAt: now, expiresAt,
 					leaseMs: expiresAt ? Math.max(60_000, expiresAt - now) : 30 * 60_000,
 					nudgedAt: null, repository: null, branch: args.outcome?.branch ?? null, files: [], subtasks: { total: 0, done: 0 },

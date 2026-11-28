@@ -1,5 +1,21 @@
 # int — connect any coding agent to Introsio
 
+## Attempt workspaces
+
+### Live file activity
+
+With a task claimed in a prepared workspace, run `int workspace watch ATTEMPT_ID --provider codex` in another terminal. The collector reads `INTROSIO_ACTIVITY_ACCESS_TOKEN` from the host environment and registers an independently authenticated reporting session. Keep this credential outside model context. `--api` selects an HTTPS API base or loopback development endpoint. `--once` sends a single scan. After renewing a retired login, use `--new-session` to replace its reporting grant and retain the old pending metadata.
+
+Execute → Agents shows sessions, last heartbeats, local commit observations and staged/unstaged file metadata. Observations have workspace provenance because people and other processes may also edit the files. The collector excludes known secret/generated paths and ignored files, batches filesystem notifications, rescans periodically and replays its journaled pending snapshot after a lost response. It sends metadata about at most 200 files per observation. Reporting credentials are omitted from CLI output.
+
+The local runner stores its registry and attempt journals under `~/.introsio/runner` (or `INTROSIO_HOME/runner`). Link a project explicitly with `int project link PROJECT_ID --root /absolute/repository --repository OWNER/REPO`. Use `int runner init`, `int agent list` and `int workspace list|reconcile` to inspect local capabilities and retained attempts.
+
+Trusted host integrations create a transport with `createRunnerTransport({ getAccessToken })`, open a project-scoped `openRunnerSession`, and call `runWorkerOnce` with a trusted executor. The server issues a private worker credential, authorizes the exact attempt and pins the linked repository commit. `runWorkspaceProcess` provides native executable supervision for a locally trusted adapter. Vendor adapters report manual launch capability. Workspaces are retained when authority is unavailable or termination is uncertain.
+
+Run `int workspace watch ATTEMPT_ID --provider codex` against a ready managed attempt. The collector uses the same attempt journal and verifies repository, branch and base history before each scan. Reporting credentials stay in private local state and are removed from workspace listings. Integrations can supply `activityClient({ accessToken: async () => ... })` with a rotating credential source.
+
+Hard CPU/RAM/disk isolation, supervision of escaped processes and provider-specific authentication require OS or provider adapters. Review retained work before removing any workspace.
+
 One command connects your coding agents to Introsio, gives them
 `/introsio-execute` for running a Developer Mode project, `/introsio-pause` and
 `/introsio-resume` for stopping anywhere and continuing exactly, and installs
@@ -306,7 +322,30 @@ int print-execute | print-pause | print-resume
 
 ## Layout
 
+`int runner init` creates one local runner identity in
+`~/.introsio/runner/registry.json`. `int runner status --json` reads it for
+scripts. Initialization is safe to repeat and returns the same ID across
+processes. Keep the registry with the host's local state when restoring it.
+
 - `cli.mjs` — the `int` command
+- `runner/agentRegistry.mjs` — local runner identity and registry
+- `runner/projectLinks.mjs` — explicit local GitHub checkout links, validated before use
+- `runner/workspaceJournal.mjs` — durable attempt identity and provisioning journal
+- `runner/workspaceManager.mjs` — internal authorized pinned-commit worktree provisioning and read-only recovery inspection
+- `runner/providers/` — provider capability discovery, explicit manual launch/stop fallback, checkpoint and resume interface
+- `runner/workspaceRecovery.mjs` — conservative reconciliation; unknown or superseded authority retains all work
+- `runner/workspaceResources.mjs` — private per-attempt resource directories, allowlisted process environment and loopback socket reservations
+- `runner/runnerTransport.mjs` — stateless authenticated MCP client and private protocol-v2 worker session; refuses legacy execution and unexpected endpoint/attempt changes.
+- `runner/processJournal.mjs` — unresolved process launch journal blocks automatic relaunch after a crash without trusting persisted PIDs.
+- `runner/supervisedProcess.mjs` — internal trusted executable supervision, timeout, cancellation and repeated lease checks. Windows termination is best effort; Job Objects, crash-time process containment, and provider-specific authentication are not certified. No automatic headless launch is exposed.
+
+`int workspace reconcile --json` performs offline read-only reconciliation. Without a verified server transport, all authority is unknown and no work is removed. Port reservations remain exclusive only until released; providers must handle bind collisions. Resource directories are not OS confinement.
+
+`int agent list --json` reports local provider availability without executing providers or inspecting their credentials. No headless provider is certified yet.
+
+`int workspace list --json` inspects managed attempts. No force removal or automatic cleanup is offered. Provisioning is an internal API requiring a verified server-authorization adapter; the CLI deliberately cannot provision from an untrusted local packet. Worktrees isolate indices and files, not OS permissions. Windows directory ACL hardening and authenticated remote integration are separate release gates.
+
+Local linking (no remote API call, fetch, checkout or push): `int project link <projectId> --root <checkout> --repository <owner/name>`. Use `int project verify <projectId>` to revalidate origin and local Git metadata. A link is not server authorization; provisioning must also validate the authorized repository identity and pinned commit. Existing links are never silently replaced. Git 2.31+ is required.
 - `agents/<agent>.mjs` — one adapter per agent: detect, connect, command, hooks, uninstall, status
 - `hook/introsio-hook.mjs` → `normalize.mjs` (each agent's payload into one shape) → `engine.mjs` (the decisions) → `respond.mjs` (each agent's output format)
 - `hook/features/*.mjs` — one pure module per feature
