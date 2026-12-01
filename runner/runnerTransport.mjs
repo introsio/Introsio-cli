@@ -3,7 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { attemptIdentity } from './workspaceJournal.mjs';
 const DEFAULT='https://api.introsio.app/mcp?toolset=execute';
-const ALLOWED=new Set(['registerWorkerSession','renewWorkerSession','revokeWorkerSession','claimTask','pinWorkspaceAttempt','getWorkspaceAuthority','pauseTask','completeTask','updateSubtask']);
+const ALLOWED=new Set(['registerWorkerSession','renewWorkerSession','revokeWorkerSession','claimTask','pinWorkspaceAttempt','getWorkspaceAuthority','recordWorkspaceArtifact','pauseTask','completeTask','updateSubtask']);
 const ID=/^[a-f0-9]{24}$/;
 const TOKEN=/^[a-f0-9]{64}$/;
 const MAX_BYTES=2*1024*1024;
@@ -104,6 +104,14 @@ export async function openRunnerSession({transport,projectId}){
             const packet=await call('getWorkspaceAuthority',ref(id));
             if(verify(packet,id).baseSha!==id.baseSha)throw error('Pinned SHA changed.');
             return packet;
+        },
+        async recordArtifact(artifact) {
+            if (!held || busy) throw error('No stable held attempt.');
+            return call('recordWorkspaceArtifact', { ...ref(held), artifact });
+        },
+        async verifyArtifact(artifactId) {
+            if (!held || busy || typeof artifactId !== 'string' || !ID.test(artifactId)) throw error('A held attempt and artifact ID are required.');
+            return call('recordWorkspaceArtifact', { ...ref(held), verifyArtifactId: artifactId });
         },
         async renew(){return call('renewWorkerSession',{});},
         async pause(handoff){

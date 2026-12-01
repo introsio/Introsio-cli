@@ -6,6 +6,7 @@ import { readProcessRecord, unresolvedProcess } from './processJournal.mjs';
 import { acquireLock } from '../lib/lock.mjs';
 import { writeJson } from '../lib/jsonFile.mjs';
 import { randomUUID } from 'node:crypto';
+import { captureWorkspaceArtifact } from './workspaceArtifacts.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -39,7 +40,10 @@ export async function runWorkerOnce({session,projectId,env=process.env,executor,
     try{
         if(unresolvedProcess(readProcessRecord(id,env)))throw new Error('Previous process termination requires review.');
         await authorizeAttempt(id);
-        const result=signal?.aborted?{status:'cancelled'}:await executor({identity:id,workspace,task:claim.task,inputs:claim.inputs??[],signal,options});
+        const captureArtifact = artifact => captureWorkspaceArtifact({ ...artifact, identity: id, session, env });
+        const result=signal?.aborted?{status:'cancelled'}:await executor({
+            identity:id,workspace,task:claim.task,inputs:claim.inputs??[],signal,options,captureArtifact,
+        });
         // A provider may be unable to stop. Do not relinquish its authority
         // automatically and never assume an exit code proves task correctness.
         const checkpoint=await checkpointWorkspace(id,env);

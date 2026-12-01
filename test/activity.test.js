@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { provisionWorkspace } from '../runner/workspaceManager.mjs';
 import { linkProject } from '../runner/projectLinks.mjs';
 import { managedActivityStore } from '../runner/managedActivity.mjs';
+import { captureWorkspaceArtifact } from '../runner/workspaceArtifacts.mjs';
 import { readJournal, workspacePaths } from '../runner/workspaceJournal.mjs';
 const git = (cwd, args) => {
     const result = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
@@ -121,6 +122,30 @@ try {
     const result = spawnSync(process.execPath, [fileURLToPath(new URL('../cli.mjs', import.meta.url)), 'workspace', 'list'], { encoding: 'utf8', env: { ...process.env, INTROSIO_HOME: root } });
     assert.equal(result.status, 0);
     assert.ok(!result.stdout.includes('test-credential'));
+  });
+  await check('artifact capture uses committed workspace HEAD and refuses an unprotected publication', async () => {
+    const artifactId = 'c'.repeat(24);
+    const branch = 'introsio/checkpoints/' + packet.attemptId + '/' + artifactId;
+    const records = [];
+    const session = {
+      authorizeAttempt: async identity => ({ ...identity, repository: 'example/repo', repositoryId: '123' }),
+      recordArtifact: async input => {
+        records.push(input);
+        return { ...input, ...packet, artifactId, repositoryId: '123', branch, state: 'local' };
+      },
+      verifyArtifact: async id => {
+        assert.equal(id, artifactId);
+        return { artifactId, state: 'unprotected' };
+      },
+    };
+    const args = { identity: packet, session, handover: { summary: 'Committed change' }, env };
+    await assert.rejects(captureWorkspaceArtifact(args), /Commit the owned changes/);
+    git(workspace.directory, ['add', 'new.txt']);
+    git(workspace.directory, ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'checkpoint']);
+    const head = git(workspace.directory, ['rev-parse', 'HEAD']);
+    assert.equal((await captureWorkspaceArtifact(args)).headSha, head);
+    assert.equal((await captureWorkspaceArtifact({ ...args, publish: true })).state, 'unprotected');
+    assert.deepEqual(records.map(row => row.headSha), [head, head]);
   });
   console.log(`activity.test.js: ${count} passed`);
 } finally {

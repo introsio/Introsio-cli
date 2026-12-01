@@ -13,6 +13,7 @@ test('transport fixes destination, rejects redirects, and validates matching res
         return new Response(JSON.stringify({jsonrpc:'2.0',id:req.id,result:{content:[{type:'text',text:JSON.stringify(pin)}]}}),{headers:{'content-type':'application/json'}});
     }});
     assert.deepEqual(await transport.call('getWorkspaceAuthority',{}),pin);
+    assert.deepEqual(await transport.call('recordWorkspaceArtifact',{}),pin);
     await assert.rejects(transport.call('deleteProject',{}),/Unsupported/);
     const invalid=createRunnerTransport({getAccessToken:()=> 'synthetic',fetchImpl:async()=>new Response(JSON.stringify({jsonrpc:'2.0',id:'foreign',result:{}}),{headers:{'content-type':'application/json'}})});
     await assert.rejects(invalid.call('getWorkspaceAuthority',{}));
@@ -27,6 +28,12 @@ test('runner binds exact worker and attempt, hides credential and refuses change
         if(name==='claimTask')return {claimed:true,workerId,task:{id:taskId},attempt};
         if(name==='pinWorkspaceAttempt')return pin;
         if(name==='getWorkspaceAuthority')return {...pin,baseSha:changed?'c'.repeat(40):pin.baseSha};
+        if(name==='recordWorkspaceArtifact'){
+            assert.equal(args.taskId,taskId);
+            assert.deepEqual(args.attempt,attempt);
+            assert.ok(args.artifact?.headSha || args.verifyArtifactId === taskId);
+            return {artifactId:taskId};
+        }
         return {success:true};
     }};
     const session=await openRunnerSession({transport,projectId});
@@ -34,10 +41,12 @@ test('runner binds exact worker and attempt, hides credential and refuses change
     assert.ok(!JSON.stringify(claim).includes(workerSession));assert.ok(!JSON.stringify(session).includes(workerSession));
     await assert.rejects(session.claim(),/unresolved/);
     assert.equal((await session.authorizeAttempt(claim.identity)).baseSha,pin.baseSha);
+    assert.equal((await session.recordArtifact({headSha:'d'.repeat(40)})).artifactId,taskId);
+    assert.equal((await session.verifyArtifact(taskId)).artifactId,taskId);
     changed=true;await assert.rejects(session.authorizeAttempt(claim.identity),/SHA changed/);
     await assert.rejects(session.close(),/Unresolved/);
     await session.pause({note:'Retain workspace'});await session.close();
-    assert.deepEqual(calls,['registerWorkerSession','claimTask','pinWorkspaceAttempt','getWorkspaceAuthority','getWorkspaceAuthority','pauseTask','revokeWorkerSession']);
+    assert.deepEqual(calls,['registerWorkerSession','claimTask','pinWorkspaceAttempt','getWorkspaceAuthority','recordWorkspaceArtifact','recordWorkspaceArtifact','getWorkspaceAuthority','pauseTask','revokeWorkerSession']);
 });
 test('lost claim response retries the same private request key; pin failure blocks new claim',async()=>{
     const keys=[];let count=0;
