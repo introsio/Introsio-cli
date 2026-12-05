@@ -6,6 +6,7 @@
 /** Every Introsio MCP tool whose name alone identifies it, even under another server name. */
 export const DISTINCTIVE_TOOLS = new Set([
 	'claimTask', 'pauseTask', 'completeTask', 'undoTaskCompletion', 'updateSubtask', 'getReadySubtasks', 'getReadyTasks',
+	'waitForWork',
 	'getExecutionWaves', 'getProjectPlan', 'createProjectPlan', 'getProjectState', 'updateProjectState',
 	'getProjectContext', 'updateProjectContext', 'editProjectContextItems', 'recordProjectDecision',
 	'exportProjectBlueprint', 'importProjectBlueprint', 'getTaskDependencies', 'addTaskDependency', 'removeTaskDependency',

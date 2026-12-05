@@ -81,6 +81,17 @@ function commitOn(repo, branch, file, from = 'main') {
 }
 const packet = (inputs, over = {}) => claimPacket({ inputs, ...over });
 
+test('managed inputs name exact integration artifacts and require the pinned workspace', () => {
+	const headSha = 'a'.repeat(40);
+	const data = { task: { integration: { required: true } }, inputs: [{ taskId: 'dependency',
+		integration: { state: 'integrated', headSha, artifactId: 'artifact' }, outcome: { branch: 'old-task-branch' } }] };
+	const missing = inputsNote({ git: { isAncestor: () => false }, data, mode: 'github' });
+	assert.ok(missing.includes(headSha));
+	assert.ok(missing.includes('artifact'));
+	assert.ok(!missing.includes('git merge'));
+	assert.equal(inputsNote({ git: { isAncestor: sha => sha === headSha }, data, mode: 'github' }), null);
+});
+
 test('inputs (local mode): names each dependency branch not in HEAD with its merge command, and nothing once merged', () => {
 	const repo = makeRepo();
 	commitOn(repo, 'agent/api', 'api.js');

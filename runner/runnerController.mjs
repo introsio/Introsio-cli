@@ -24,11 +24,11 @@ export async function checkpointWorkspace(identity, env=process.env) {
     return checkpoint;
 }
 
-export async function runWorkerOnce({session,projectId,env=process.env,executor,signal,fetchCommit}={}) {
+export async function runWorkerOnce({session,projectId,env=process.env,executor,signal,fetchCommit,claimOptions}={}) {
     if(typeof executor!=='function'||typeof session?.claim!=='function'||session.projectId!==projectId)
         throw new Error('A trusted executor and project-scoped runner session are required.');
     if(signal?.aborted)return {status:'cancelled'};
-    const claim=await session.claim();
+    const claim=await session.claim(claimOptions);
     if(!claim.claimed)return {status:'idle',reason:claim.reason};
     const id=attemptIdentity(claim.identity);
     const authorizeAttempt=identity=>session.authorizeAttempt(identity);
@@ -40,15 +40,19 @@ export async function runWorkerOnce({session,projectId,env=process.env,executor,
     try{
         if(unresolvedProcess(readProcessRecord(id,env)))throw new Error('Previous process termination requires review.');
         await authorizeAttempt(id);
-        const captureArtifact = artifact => captureWorkspaceArtifact({ ...artifact, identity: id, session, env });
+        const captureArtifact = artifact => captureWorkspaceArtifact({
+            inputArtifactIds:claim.dependencySnapshot?.inputs.map(input=>input.artifactId)??[],...artifact,identity:id,session,env });
+        let completed=false;
+        const completeTask=async result=>{const receipt=await session.complete(result);completed=true;return receipt;};
         const result=signal?.aborted?{status:'cancelled'}:await executor({
-            identity:id,workspace,task:claim.task,inputs:claim.inputs??[],signal,options,captureArtifact,
+            identity:id,workspace,task:claim.task,inputs:claim.inputs??[],signal,options,captureArtifact,completeTask,
         });
         // A provider may be unable to stop. Do not relinquish its authority
         // automatically and never assume an exit code proves task correctness.
         const checkpoint=await checkpointWorkspace(id,env);
         if(unresolvedProcess(readProcessRecord(id,env))||result?.status==='termination-unconfirmed')
             return {status:'review-required',checkpoint};
+        if(completed)return {status:'completed',checkpoint};
         const note='Runner stopped; local work retained. Review checkpoint '+checkpoint.checkpointId+' before resuming.';
         try{await authorizeAttempt(id);await session.pause({note});}
         catch{return {status:'checkpoint-retained',checkpoint};}

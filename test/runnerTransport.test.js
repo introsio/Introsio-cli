@@ -20,6 +20,7 @@ test('transport fixes destination, rejects redirects, and validates matching res
 });
 test('runner binds exact worker and attempt, hides credential and refuses changed SHA',async()=>{
     let changed=false;
+    let publicationAllowed=false;
     const calls=[];
     const transport={async call(name,args){
         calls.push(name);
@@ -27,7 +28,8 @@ test('runner binds exact worker and attempt, hides credential and refuses change
         assert.equal(args.workerSession,workerSession);assert.equal(args.workerId,workerId);
         if(name==='claimTask')return {claimed:true,workerId,task:{id:taskId},attempt};
         if(name==='pinWorkspaceAttempt')return pin;
-        if(name==='getWorkspaceAuthority')return {...pin,baseSha:changed?'c'.repeat(40):pin.baseSha};
+        if(name==='getWorkspaceAuthority')return {...pin,baseSha:changed?'c'.repeat(40):pin.baseSha,
+            ...(args.publication && publicationAllowed && { publicationAllowed: true })};
         if(name==='recordWorkspaceArtifact'){
             assert.equal(args.taskId,taskId);
             assert.deepEqual(args.attempt,attempt);
@@ -41,12 +43,15 @@ test('runner binds exact worker and attempt, hides credential and refuses change
     assert.ok(!JSON.stringify(claim).includes(workerSession));assert.ok(!JSON.stringify(session).includes(workerSession));
     await assert.rejects(session.claim(),/unresolved/);
     assert.equal((await session.authorizeAttempt(claim.identity)).baseSha,pin.baseSha);
+    await assert.rejects(session.authorizeAttempt(claim.identity, { publication: true }), /Checkpoint publication is unavailable/);
+    publicationAllowed = true;
+    assert.equal((await session.authorizeAttempt(claim.identity, { publication: true })).publicationAllowed, true);
     assert.equal((await session.recordArtifact({headSha:'d'.repeat(40)})).artifactId,taskId);
     assert.equal((await session.verifyArtifact(taskId)).artifactId,taskId);
     changed=true;await assert.rejects(session.authorizeAttempt(claim.identity),/SHA changed/);
     await assert.rejects(session.close(),/Unresolved/);
     await session.pause({note:'Retain workspace'});await session.close();
-    assert.deepEqual(calls,['registerWorkerSession','claimTask','pinWorkspaceAttempt','getWorkspaceAuthority','recordWorkspaceArtifact','recordWorkspaceArtifact','getWorkspaceAuthority','pauseTask','revokeWorkerSession']);
+    assert.deepEqual(calls,['registerWorkerSession','claimTask','pinWorkspaceAttempt','getWorkspaceAuthority','getWorkspaceAuthority','getWorkspaceAuthority','recordWorkspaceArtifact','recordWorkspaceArtifact','getWorkspaceAuthority','pauseTask','revokeWorkerSession']);
 });
 test('lost claim response retries the same private request key; pin failure blocks new claim',async()=>{
     const keys=[];let count=0;
@@ -57,4 +62,24 @@ test('lost claim response retries the same private request key; pin failure bloc
     }}});
     await assert.rejects(session.claim(),/lost/);await assert.rejects(session.claim(),/pin offline/);
     assert.equal(keys[0],keys[1]);await assert.rejects(session.claim(),/unresolved/);
+});
+
+test('wait propagates cancellation, rejects cursor rollback, and cannot overlap an attempt',async()=>{
+    const controller=new AbortController();
+    let cursor=3,confirm=false;
+    const session=await openRunnerSession({projectId,transport:{async call(name,args,options){
+        if(name==='registerWorkerSession')return {projectId,protocolVersion:2,workerId,workerSession,expiresAt:pin.expiresAt};
+        if(name==='waitForWork'){assert.equal(options.signal,controller.signal);return {reason:'ready',cursor};}
+        if(name==='claimTask')return {claimed:true,workerId,task:{id:taskId},attempt};
+        if(name==='pinWorkspaceAttempt')return pin;
+        if(name==='completeTask')return {task:{id:taskId,completed:confirm}};
+        return {success:true};
+    }}});
+    assert.equal((await session.wait(2,{signal:controller.signal})).cursor,3);
+    cursor=1;await assert.rejects(session.wait(2,{signal:controller.signal}),/Invalid wake cursor/);
+    await session.claim();
+    await assert.rejects(session.wait(),/Resolve active work/);
+    await assert.rejects(session.complete({outcome:{}}),/not confirmed/);
+    await assert.rejects(session.close(),/Unresolved/);
+    confirm=true;await session.complete({outcome:{}});await session.close();
 });

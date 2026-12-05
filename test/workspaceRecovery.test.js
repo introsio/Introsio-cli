@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import net from 'node:net';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { classifyAuthority,reconcileWorkspaces } from '../runner/workspaceRecovery.mjs';
 import { isolatedEnvironment,reserveLoopbackPort } from '../runner/workspaceResources.mjs';
+import { readJournal, saveJournal } from '../runner/workspaceJournal.mjs';
 const row={projectId:'0123456789abcdef01234567',taskId:'111111111111111111111111',attemptId:'12345678-1234-4123-8123-123456789abc',baseSha:'a'.repeat(40),fence:2,generation:1,repository:'example/repo',state:'ready',exists:true,dirty:true,unpushed:true,cwd:'fixture'};
 const now=Date.now(), packet={...row,active:true,expiresAt:new Date(now+10000).toISOString()};
 test('authority classifies only exact verified identities and never treats malformed response as expired',()=>{
@@ -25,6 +29,22 @@ test('reconciliation preserves dirty work for stale, missing or offline server s
     assert.equal(stale[0].unpushed,true);
     const live=await reconcileWorkspaces({workspaces,now,lookupAttempt:async()=>packet});
     assert.equal(live[0].decision,'retain-active');
+});
+test('a full disk during journal fsync preserves the last durable attempt', t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'introsio-journal-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const file = path.join(directory, 'journal.json');
+    const prior = { ...row, version: 1, commonDir: directory, createdAt: new Date().toISOString() };
+    saveJournal(file, prior);
+    const disk = t.mock.method(fs, 'fsyncSync', () => {
+        throw Object.assign(new Error('Disposable disk is full'), { code: 'ENOSPC' });
+    });
+    assert.throws(() => saveJournal(file, { ...prior, state: 'quarantined' }), { code: 'ENOSPC' });
+    assert.deepEqual(readJournal(file), prior);
+    assert.deepEqual(fs.readdirSync(directory), ['journal.json']);
+    disk.mock.restore();
+    saveJournal(file, { ...prior, state: 'quarantined' });
+    assert.equal(readJournal(file).state, 'quarantined');
 });
 test('environment allowlist excludes secrets and dangerous process overrides',()=>{
     const resources={home:'home',tmp:'tmp',config:'config',cache:'cache',data:'data',build:'build'};

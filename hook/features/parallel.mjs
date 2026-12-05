@@ -68,6 +68,13 @@ export function sharedTreeDecision(session, others, { name, args = {} }, { root,
  * with the default branch (each task branches off it); local mode with HEAD.
  */
 export function inputsNote({ git, data, mode }) {
+	if (data?.task?.integration?.required) {
+		const managed = (data.inputs ?? []).filter(input => input.integration?.state === 'integrated');
+		const missing = managed.filter(input => !git.isAncestor(input.integration.headSha, 'HEAD'));
+		if (!missing.length) return null;
+		return 'Introsio: provision this task with the managed runner before editing. Its workspace pin includes the shared integration head. Required inputs are ' +
+			missing.map(input => `${input.taskId} at ${input.integration.headSha} (artifact ${input.integration.artifactId})`).join(', ') + '.';
+	}
 	const inputs = (Array.isArray(data?.inputs) ? data.inputs : [])
 		.filter((input) => typeof input?.outcome?.branch === 'string' && input.outcome.branch.trim());
 	if (inputs.length === 0 || !git.root()) return null;
