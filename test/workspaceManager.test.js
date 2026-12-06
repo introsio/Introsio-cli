@@ -59,6 +59,23 @@ test('authorization, traversal and foreign attempts fail closed',async t=>{
     assert.equal(listWorkspaces(env).length,0);
 });
 
+test('slow object fetch does not hold the worktree mutation lock', { timeout: 45000 }, async t => {
+    const { make, opts } = await fixture(t);
+    const slowId = make(), fastId = make('222222222222222222222222');
+    let startFetch, finishFetch;
+    const entered = new Promise(resolve => { startFetch = resolve; });
+    const resume = new Promise(resolve => { finishFetch = resolve; });
+    const slow = provisionWorkspace(slowId, { ...opts, fetchCommit: async () => { startFetch(); await resume; } });
+    await Promise.race([entered, slow]);
+    try {
+        const fast = await provisionWorkspace(fastId, opts);
+        assert.equal(fast.taskId, fastId.taskId);
+    } finally {
+        finishFetch();
+        await slow;
+    }
+});
+
 test('reserved dependency commits are fetched exactly and changed reservations preserve active work',async t=>{
     const {root,make,opts}=await fixture(t);
     const artifactHead=git(root,'rev-parse','HEAD');

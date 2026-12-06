@@ -77,13 +77,30 @@ test('pause: the working tree is snapshotted under a local ref and left exactly 
 	assert.equal(record.workerId, 'w1');
 });
 
-test('pause: a refused pause leaves no ref behind', () => {
+test('pause: a refused request without an attempt leaves no recovery ref', () => {
 	const { home, repo } = pausedSetup();
 	const args = { taskId: TASK, workerId: 'w1', handoff: { git: { branch: 'feat/x', head: git(repo, 'rev-parse', 'HEAD') } } };
 	pre(home, 's1', repo, 'pauseTask', args);
 	post(home, 's1', repo, 'pauseTask', args, { success: false, error: 'You do not hold task', status: 409 }, true);
 	assert.equal(createGit(repo).resolve(pauseRef(TASK)), null);
 	assert.ok(session(home, 's1').claims[TASK], 'a refused pause keeps the claim');
+});
+
+test('pause: an expired attempt retains its own local snapshot and leaves server pause state alone', () => {
+	const { home, repo, head } = pausedSetup();
+	const taskId = '0123456789abcdef01234567';
+	const attempt = { attemptId: '78cf1e5c-6af4-4919-8f3a-36d0b7477848', generation: 0, fence: 1 };
+	post(home, 's1', repo, 'claimTask', { projectId: 'proj-1' }, claimPacket({ workerId: 'w1', attempt, task: { id: taskId, title: 'Recover me' } }));
+	const args = { taskId, workerId: 'w1', attempt, handoff: { note: 'Retain api.js', git: { branch: 'feat/x', head } } };
+	assert.equal(denial(pre(home, 's1', repo, 'pauseTask', args)), null);
+	const answer = post(home, 's1', repo, 'pauseTask', args, { success: false, code: 'STALE_LEASE', status: 409 }, true);
+	const ref = `refs/introsio/pause-recovery/${taskId}/${attempt.attemptId}`;
+	assert.match(contextOf(answer), /Local recovery is listed by int paused/);
+	assert.equal(git(repo, 'show', `${ref}:api.js`), 'export const v = 2; // half done');
+	assert.equal(createGit(repo).resolve(pauseRef(taskId)), null);
+	const recovery = JSON.parse(fs.readFileSync(path.join(home, 'pauses', `${taskId}--${attempt.attemptId}.json`), 'utf8'));
+	assert.equal(recovery.ref, ref);
+	assert.equal(recovery.note, 'Retain api.js');
 });
 
 test('pause --release with uncommitted task files is refused; committed, it goes through', () => {

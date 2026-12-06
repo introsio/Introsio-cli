@@ -21,7 +21,7 @@ import { shippedDecision, planTestGate, runTestGate, resolveMode, workTreeKey } 
 import { pushDecision, secretsDecision } from './features/git.mjs';
 import { scopeNote, leaseNote, recoveryNote, rereadDecision } from './features/notes.mjs';
 import { logRow, writeLog } from './features/log.mjs';
-import { pauseDecision, recordPause, forgetPause, pauseInAnswer, resumeReport, formatReport, readLocalPause, interruptedNote } from './features/pause.mjs';
+import { pauseDecision, recordPause, forgetPause, pauseInAnswer, resumeReport, formatReport, readLocalPause, interruptedNote, pauseRecovery } from './features/pause.mjs';
 
 const NONE = Object.freeze({ type: 'none' });
 const GIT_WRITE = /\bgit\b[^\n]*\b(push|commit)\b/;
@@ -122,7 +122,7 @@ export async function handleEvent(evt, deps = {}) {
 						() => (on('worker-id') ? workerIdDecision(session, others(), tool, now, deps.isAlive) : NONE),
 						() => (on('shared-tree') ? sharedTreeDecision(session, others(), tool, { root: git().root(), now, alive: deps.isAlive }) : NONE),
 						() => (on('reread') ? rereadDecision(session, tool) : NONE),
-						() => (tool.name === 'pauseTask' && on('pause') ? pauseDecision({ git: git(), args: tool.args, session, now, budgetMs: deps.snapshotBudgetMs }) : NONE),
+						() => (tool.name === 'pauseTask' && on('pause') ? pauseDecision({ git: git(), args: tool.args, session, now, env, budgetMs: deps.snapshotBudgetMs }) : NONE),
 						() => (completing && on('shipped-gate') ? shippedDecision({ git: git(), settings: settingsHere(), claim, args: tool.args, session }) : NONE),
 					);
 					if (answer.type !== 'deny' && completing && on('test-gate')) {
@@ -257,6 +257,11 @@ function pauseNotes({ tool, result, session, pausedClaim, git, config, env, now,
 			notes.push(`Introsio: paused "${record.title}".${record.snapshot ? ` The working tree is saved as ${record.ref} (local only, never pushed; your files are untouched).` : record.snapshotError ? ` No snapshot of the working tree (${record.snapshotError}) — resume will compare file lists only.` : ''}` +
 				` Resume later with /introsio-resume ${record.taskId}.`);
 		}
+		return notes;
+	}
+	if (tool.name === 'pauseTask') {
+		const recovery = pauseRecovery(tool.args, pausedClaim, env);
+		if (recovery) notes.push(`Introsio: pause was not confirmed. Local recovery is listed by int paused.${recovery.ref ? ` Snapshot: ${recovery.ref}.` : ''}`);
 		return notes;
 	}
 	if (tool.name === 'completeTask' && result?.ok && data?.task?.completed !== false && tool.args?.taskId) {

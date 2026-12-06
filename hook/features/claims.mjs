@@ -102,6 +102,11 @@ export function applyIntrosioResult(session, { name, args = {}, result }, now) {
 
 	switch (name) {
 		case 'claimTask': {
+			if (data.authority === 'inactive' && data.assignment?.taskId) {
+				const id = String(data.assignment.taskId);
+				if (data.assignment.attempt?.attemptId && session.claims[id]?.attempt?.attemptId === data.assignment.attempt.attemptId) delete session.claims[id];
+				return;
+			}
 			session.lastCompletion = null;
 			if (data.claimed !== true || !data.task?.id) return;
 			const id = String(data.task.id);

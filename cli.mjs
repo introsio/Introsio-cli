@@ -331,7 +331,7 @@ function paused(flags) {
 		for (const pause of pauses) {
 			if (now - Date.parse(pause.at) < days * 86_400_000) continue;
 			if (pause.ref && pause.root) createGit(pause.root).deleteRef(pause.ref);
-			removeLocalPause(pause.taskId);
+			removeLocalPause(pause.recoveryId ?? pause.taskId);
 			pruned += 1;
 		}
 		out(`Removed ${pruned} pause record(s) older than ${days} days (and their snapshot refs). Nothing changed in Introsio.`);
@@ -348,13 +348,13 @@ function paused(flags) {
 		return minutes < 90 ? `${minutes} min ago` : minutes < 2880 ? `${Math.round(minutes / 60)} h ago` : `${Math.round(minutes / 1440)} days ago`;
 	};
 	if (pauses.length) {
-		out('Paused:');
+		out('Pauses and local recovery:');
 		for (const pause of pauses) {
 			const snapshot = pause.ref && pause.root && createGit(pause.root).resolve(pause.ref) ? 'working tree saved' : (pause.dirtyFiles?.length ? 'no snapshot' : 'clean tree');
 			out(`  - "${pause.title}" (taskId ${pause.taskId}) ${ago(pause.at)} by ${pause.agent ?? 'agent'}${pause.release ? ', released' : ''}`);
 			if (pause.root) out(`      ${pause.root} · ${pause.branch ?? 'detached HEAD'} @ ${String(pause.head ?? '?').slice(0, 10)} · ${pause.dirtyFiles?.length ?? 0} unfinished file(s), ${snapshot}`);
 			if (pause.note) out(`      ${pause.note.replace(/\s+/g, ' ').slice(0, 160)}`);
-			out(`      resume: /introsio-resume ${pause.taskId}`);
+			out(pause.recoveryId ? `      local recovery only${pause.ref ? ` · ${pause.ref}` : ''}` : `      resume: /introsio-resume ${pause.taskId}`);
 		}
 	}
 	if (interrupted.length) {
@@ -586,7 +586,7 @@ async function runner(positional, flags) {
 	const record = action === 'init' ? await registerRunner() : readRunner();
 	if (flags.json) return out(JSON.stringify({ registered: Boolean(record), ...record }));
 	if (!record) return out('Local runner is unregistered. Run int runner init.');
-	return out(`Local runner ${record.runnerId} on ${record.hostname} (${record.platform}/${record.arch})`);
+	return out(`Local runner ${record.runnerId} on ${record.hostname} (${record.platform}/${record.arch})\nAuthorize your MCP client in Introsio to see it in Settings → Connected apps. Project activity starts after a worker claims a task and provisions its workspace.`);
 }
 
 async function projectLink(positional, flags) {

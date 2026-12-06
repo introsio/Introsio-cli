@@ -71,7 +71,7 @@ export async function openRunnerSession({transport,projectId,profile}){
         !(Date.parse(registered.expiresAt)>Date.now()))throw error('Protocol v2 worker registration required.');
     // The credential is private to this closure. Never return it from session APIs.
     const auth={workerSession:registered.workerSession,workerId:registered.workerId};
-    let closed=false,held=null,claimKey=null,busy=false,waiting=false;
+    let closed=false,held=null,pendingClaim=null,busy=false,waiting=false;
     function live(){if(closed)throw error('Runner session closed.');}
     const call=(name,args,options)=>{live();return transport.call(name,{...args,...auth},options);};
     function ref(identity){return {projectId,taskId:identity.taskId,attempt:{attemptId:identity.attemptId,fence:identity.fence,generation:identity.generation}};}
@@ -86,10 +86,17 @@ export async function openRunnerSession({transport,projectId,profile}){
         workerId:registered.workerId,projectId,
         async claim(options={}){
             live();if(busy||held||waiting)throw error('Worker already has an unresolved claim or wait.');
-            busy=true;claimKey??=randomUUID();
+            const taskId=options.taskId??null;
+            const resume=taskId!==null&&options.resume===true;
+            if(pendingClaim&&(pendingClaim.taskId!==taskId||pendingClaim.resume!==resume))throw error('Retry the original claim before changing the requested work.');
+            busy=true;pendingClaim??={taskId,resume,claimKey:randomUUID()};
             try{
-                const response=await call('claimTask',{projectId,claimKey,...(options.taskId?{taskId:options.taskId,resume:options.resume===true}:{})});
-                if(response?.claimed===false){claimKey=null;return {claimed:false,reason:String(response.reason??'unavailable')};}
+                const response=await call('claimTask',{projectId,claimKey:pendingClaim.claimKey,...(taskId?{taskId,resume}:{})});
+                if(response?.claimed===false){
+                    pendingClaim=null;
+                    return {claimed:false,reason:String(response.reason??'unavailable'),
+                        ...(response.reason==='assignment_inactive'&&{authority:'inactive',assignment:response.assignment})};
+                }
                 if(response?.claimed!==true||response.workerId!==auth.workerId||!ID.test(response.task?.id??''))throw error('Invalid claim response.');
                 const a=response.attempt;
                 const expected={taskId:response.task.id,attemptId:a?.attemptId,fence:a?.fence,generation:a?.generation};
@@ -98,13 +105,13 @@ export async function openRunnerSession({transport,projectId,profile}){
                 held=expected;
                 const pin=await call('pinWorkspaceAttempt',ref(expected));
                 const id=verify(pin,expected);
-                held=id;claimKey=null;
+                held=id;pendingClaim=null;
                 return {claimed:true,identity:id,repository:pin.repository,task:response.task,inputs:response.inputs??[],
                     dependencySnapshot:pin.dependencySnapshot??response.dependencySnapshot};
             }finally{busy=false;}
         },
         async wait(cursor=0,{signal,timeoutSeconds=20}={}){
-            live();if(held||busy||claimKey||waiting)throw error('Resolve active work before waiting.');
+            live();if(held||busy||pendingClaim||waiting)throw error('Resolve active work before waiting.');
             waiting=true;
             try{
                 const response=await call('waitForWork',{projectId,cursor,timeoutSeconds},{signal});
@@ -133,16 +140,16 @@ export async function openRunnerSession({transport,projectId,profile}){
             if(!held||busy||waiting)throw error('No stable held attempt.');
             const result=await call('completeTask',{...ref(held),outcome,completedSubtasks});
             if(result?.task?.id!==held.taskId||result.task.completed!==true)throw error('Completion was not confirmed by the server.');
-            held=null;claimKey=null;return result;
+            held=null;pendingClaim=null;return result;
         },
         async pause(handoff){
             if(!held||busy)throw error('No stable held attempt.');
             const {taskId,attempt}=ref(held);
             const result=await call('pauseTask',{taskId,attempt,handoff,release:false});
-            held=null;claimKey=null;return result;
+            held=null;pendingClaim=null;return result;
         },
         async close(){
-            if(held||busy||claimKey||waiting)throw error('Unresolved claim or wait; preserve it before closing.');
+            if(held||busy||pendingClaim||waiting)throw error('Unresolved claim or wait; preserve it before closing.');
             const result=await call('revokeWorkerSession',{});closed=true;return result;
         }
     };

@@ -50,11 +50,11 @@ export function gitFacts(git) {
 
 /**
  * Before pauseTask: take the snapshot and check what the agent says about git.
- * The snapshot is kept in the session until the pause succeeds (a refused pause
- * leaves no ref behind). A wrong or missing git position is refused ONCE with
+ * A fenced attempt gets a local recovery copy before the server call. A
+ * confirmed pause replaces it with the regular pause record. A wrong or missing git position is refused once with
  * the exact values to send — models guess commit ids — and goes through after.
  */
-export function pauseDecision({ git, args = {}, session, now, budgetMs }) {
+export function pauseDecision({ git, args = {}, session, now, env, budgetMs }) {
 	const taskId = String(args.taskId ?? '');
 	if (!taskId) return { type: 'none' };
 	const facts = gitFacts(git);
@@ -108,7 +108,24 @@ export function pauseDecision({ git, args = {}, session, now, budgetMs }) {
 			message: `Introsio: the pause would record the wrong git position (${wrong.join('; ')}). Call pauseTask again with handoff.git exactly:\n${JSON.stringify(exact)}`,
 		};
 	}
+	const attemptId = args.attempt?.attemptId ?? claim?.attempt?.attemptId;
+	if (/^[a-f0-9]{24}$/i.test(taskId) && /^[a-f0-9-]{36}$/i.test(attemptId ?? '')) {
+		const pending = session.pendingPause[taskId];
+		const recoveryId = `${taskId}--${attemptId}`;
+		const ref = `refs/introsio/pause-recovery/${taskId}/${attemptId}`;
+		const kept = !!pending.snapshot && git.updateRef(ref, pending.snapshot);
+		writeJson(pauseFile(recoveryId, env), { ...pending, taskId, recoveryId, title: claim?.title ?? taskId, agent: session.agent,
+			at: new Date(now).toISOString(), snapshot: kept ? pending.snapshot : null, ref: kept ? ref : null,
+			note: typeof args.handoff?.note === 'string' ? args.handoff.note.slice(0, 4000) : null,
+			nextSteps: Array.isArray(args.handoff?.nextSteps) ? args.handoff.nextSteps.filter(step => typeof step === 'string').slice(0, 25).map(step => step.slice(0, 500)) : [],
+			subtaskId: typeof args.handoff?.subtaskId === 'string' ? args.handoff.subtaskId.slice(0, 64) : null });
+	}
 	return { type: 'none' };
+}
+
+export function pauseRecovery(args, claim, env) {
+	const attemptId = args.attempt?.attemptId ?? claim?.attempt?.attemptId;
+	return attemptId ? readLocalPause(`${args.taskId}--${attemptId}`, env) : null;
 }
 
 /** After a successful pauseTask: keep the snapshot under its ref and write the local record. */
@@ -149,6 +166,8 @@ export function recordPause({ git, session, args = {}, data = {}, now, env, gate
 		} : {}),
 	};
 	writeJson(pauseFile(taskId, env), record);
+	const recovery = pauseRecovery(args, claim, env);
+	if (recovery && (!recovery.ref || (snapshotKept && git.deleteRef(recovery.ref)))) removeLocalPause(recovery.recoveryId, env);
 	session.paused = { ...(session.paused ?? {}), [taskId]: { at: now, title: record.title } };
 	return record;
 }

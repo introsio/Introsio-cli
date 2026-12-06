@@ -183,7 +183,7 @@ the lease to expire. Completing the task removes its snapshot;
 | P2 | Cut off between the snapshot and `pauseTask` | No ref is kept (written only after the pause lands); resume treats it as P1 |
 | P3 | Two resumes of one pause | Compare-and-swap on the pause: the second is refused, naming who resumed it |
 | P4 | A worker that does not hold the task pauses it | Refused (409) |
-| P5 | The lease ran out before the pause | Allowed while nobody else took the task |
+| P5 | The lease ran out before the pause | The server refuses the pause. The attempt's local snapshot and note appear in `int paused`. |
 | P6 | Someone took the task after the lease ran out | Refused, and the hook drops the claim (R16) |
 | P7 | Other workers looking for work | A paused task is never handed out; `reason: "paused"` when only paused work is left; resuming a task another live session is working is BLOCKED |
 | P8 | `--release` | Refused while the task's files are uncommitted; once committed, any worker gets the task and the note |

@@ -60,8 +60,28 @@ test('lost claim response retries the same private request key; pin failure bloc
         if(name==='claimTask'){keys.push(args.claimKey);if(++count===1)throw new Error('lost');return {claimed:true,workerId,task:{id:taskId},attempt};}
         throw new Error('pin offline');
     }}});
-    await assert.rejects(session.claim(),/lost/);await assert.rejects(session.claim(),/pin offline/);
+    await assert.rejects(session.claim(),/lost/);
+    await assert.rejects(session.claim({ taskId }),/Retry the original claim/);
+    await assert.rejects(session.claim(),/pin offline/);
     assert.equal(keys[0],keys[1]);await assert.rejects(session.claim(),/unresolved/);
+});
+
+test('a replay without authority cannot pin a workspace and the next claim uses a new key', async () => {
+    const keys = [];
+    const assignment = { taskId, workerId, attempt };
+    const session = await openRunnerSession({ projectId, transport: { async call(name, args) {
+        if (name === 'registerWorkerSession') return { projectId, protocolVersion: 2, workerId, workerSession, expiresAt: pin.expiresAt };
+        assert.equal(name, 'claimTask');
+        keys.push(args.claimKey);
+        if (keys.length === 1) throw new Error('lost response');
+        if (keys.length === 2) return { claimed: false, reason: 'assignment_inactive', authority: 'inactive', assignment };
+        return { claimed: false, reason: 'done' };
+    } } });
+    await assert.rejects(session.claim(), /lost response/);
+    assert.deepEqual(await session.claim(), { claimed: false, reason: 'assignment_inactive', authority: 'inactive', assignment });
+    assert.deepEqual(await session.claim(), { claimed: false, reason: 'done' });
+    assert.equal(keys[0], keys[1]);
+    assert.notEqual(keys[1], keys[2]);
 });
 
 test('wait propagates cancellation, rejects cursor rollback, and cannot overlap an attempt',async()=>{
