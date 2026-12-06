@@ -1,38 +1,18 @@
-# int — connect any coding agent to Introsio
-
-## Attempt workspaces
-
-### Immutable checkpoints and handover
-
-Before completing a managed task, a trusted executor can call its `captureArtifact({ handover, inputArtifactIds, publish })` callback. Commit the task's changes in the attempt worktree first. The handover requires a `summary` and accepts lists of `interfaces`, `decisions`, `verification` and `remaining` items. An optional `supersedes` ID records a rewritten checkpoint.
-
-Local capture is the default. Pass `publish: true` to publish the exact committed SHA to a protected checkpoint branch. GitHub publication requires an active checkpoint ruleset on the linked repository. The runner verifies the branch tip and owned range, and retries reconcile the existing checkpoint. See [ADR-0019](../docs/adr/0019-immutable-task-artifacts.md).
-
-### Live file activity
-
-With a task claimed in a prepared workspace, run `int workspace watch ATTEMPT_ID --provider codex` in another terminal. The collector reads `INTROSIO_ACTIVITY_ACCESS_TOKEN` from the host environment and registers an independently authenticated reporting session. Keep this credential outside model context. `--api` selects an HTTPS API base or loopback development endpoint. `--once` sends a single scan. After renewing a retired login, use `--new-session` to replace its reporting grant and retain the old pending metadata.
-
-Execute → Agents shows sessions, last heartbeats, local commit observations and staged/unstaged file metadata. Observations have workspace provenance because people and other processes may also edit the files. The collector excludes known secret/generated paths and ignored files, batches filesystem notifications, rescans periodically and replays its journaled pending snapshot after a lost response. It sends metadata about at most 200 files per observation. Reporting credentials are omitted from CLI output.
-
-The local runner stores its registry and attempt journals under `~/.introsio/runner` (or `INTROSIO_HOME/runner`). Link a project explicitly with `int project link PROJECT_ID --root /absolute/repository --repository OWNER/REPO`. Use `int runner init`, `int agent list` and `int workspace list|reconcile` to inspect local capabilities and retained attempts.
-
-Trusted host integrations create a transport with `createRunnerTransport({ getAccessToken })`, open a project-scoped `openRunnerSession`, and call `runWorkerOnce` with a trusted executor. The server issues a private worker credential, authorizes the exact attempt and pins the linked repository commit. `runWorkspaceProcess` provides native executable supervision for a locally trusted adapter. Vendor adapters report manual launch capability. Workspaces are retained when authority is unavailable or termination is uncertain.
-
-Run `int workspace watch ATTEMPT_ID --provider codex` against a ready managed attempt. The collector uses the same attempt journal and verifies repository, branch and base history before each scan. Reporting credentials stay in private local state and are removed from workspace listings. Integrations can supply `activityClient({ accessToken: async () => ... })` with a rotating credential source.
-
-Hard CPU/RAM/disk isolation, supervision of escaped processes and provider-specific authentication require OS or provider adapters. Review retained work before removing any workspace.
+# Introsio CLI - connect coding agents to Introsio
 
 One command connects your coding agents to Introsio, gives them
 `/introsio-execute` for running a Developer Mode project, `/introsio-pause` and
 `/introsio-resume` for stopping anywhere and continuing exactly, and installs
 hooks that keep Introsio in step with what the agent actually did.
 
+[npm package](https://www.npmjs.com/package/introsio) | [GitHub](https://github.com/introsio/Introsio-cli) | [Changelog](CHANGELOG.md)
+
 ## Install
 
-Needs Node 18 or newer and one or more coding agents.
+Needs Node 18 or newer and one or more coding agents. Worktree and managed workspace commands also need Git 2.31 or newer. The npm package is `introsio`; it provides both `int` and `introsio` commands.
 
 ```bash
-npx introsio setup            # try it once, nothing stays installed
+npx introsio@latest setup     # run setup without a global npm install
 ```
 
 ```bash
@@ -64,15 +44,37 @@ hook engine to `~/.introsio/kit`, so the hooks never depend on this checkout.
 | VS Code (Copilot) | user `mcp.json` | prompt file | none |
 | Windsurf | `mcp_config.json` | `int print-execute` / `print-pause` / `print-resume` → paste as workflows | none |
 
-**Signing in.** No key is stored anywhere. Each agent signs in through its own MCP
-OAuth flow (Introsio supports dynamic client registration and PKCE). `setup` tells
+**Signing in.** Setup does not ask for an API key. Each agent signs in through its own MCP
+OAuth flow (Introsio supports dynamic client registration and PKCE) and manages its own credentials. `setup` tells
 you the exact step for each agent, for example `/mcp` in Claude Code or
 `codex mcp login introsio`.
+
+## Run a project
+
+Create a Developer Mode project and its plan in [Introsio](https://introsio.app), then sign in through your coding agent. From your repository:
+
+```bash
+int doctor
+int gate set "npm test"       # use the check command for your repository
+```
+
+In the agent, run `/introsio-execute <project name or id>` (Codex: `/prompts:introsio-execute`). Use `/introsio-pause` before stopping and `/introsio-resume` to continue. Windsurf users can copy the procedure with `int print-execute`.
+
+## Update
+
+```bash
+npm install -g introsio@latest
+int setup
+int doctor
+```
+
+For an npx-only installation, run `npx introsio@latest setup` again. Setup copies a versioned hook engine onto this computer; updating the npm package alone does not replace those installed hooks. Restart or reload your agent after setup.
 
 ## How it works
 
 The agent runs a project with the server's loop: `claimTask` → work → `completeTask`
-with an outcome (ADR-0008). The hooks never call Introsio themselves; they have no
+with an outcome ([execution protocol](https://github.com/RASAPALLI-MAHESH/Introsio/blob/main/docs/adr/0008-agent-execution-protocol.md)).
+The command procedures register a protocol-v2 worker session, retain the server-issued attempt identity and use stable claim/completion request IDs when retrying a lost response. Worker credentials stay out of outcomes, handoffs and repository files. The hooks never call Introsio themselves; they have no
 credential. They watch the agent's own Introsio calls and make sure it finishes
 the loop.
 
@@ -206,7 +208,7 @@ server's `backend-node/src/tests/agentPause.test.js`.
 Several agents can run one project at the same time — any mix of Claude Code,
 Codex, Cursor and the rest. Introsio's server hands each ready task to exactly one
 worker (an atomic claim), passes each task the outcomes of the tasks it builds on,
-and orders the work so the longest chain starts first. On your computer, four rules
+and orders the work so the longest chain starts first. For projects using the manual branch workflow, four rules
 keep the agents from getting in each other's way:
 
 1. **One folder per agent.** Two agents in one working tree share one branch and
@@ -247,8 +249,13 @@ keep the agents from getting in each other's way:
    depends on every task nothing else depends on: it merges all their branches,
    runs the whole test suite and fixes what breaks between the pieces.
 
-The Free plan runs one worker per project at a time (`parallelClaimsPerProject`);
-Pro runs five. Tests: `test/parallel.test.js`.
+The server enforces the account's current worker limits. Tests: `test/parallel.test.js`.
+
+### Managed execution
+
+Managed integration projects use pinned attempt workspaces and verified artifact inputs. Their trusted runner prepares the reserved base and exact dependency commits; manual branch-merging instructions above apply to the manual workflow. The `inputs` hook directs managed tasks to their runner.
+
+The CLI supports runner registration, explicit project linking, provider discovery, attempt inspection and file activity reporting. Vendor adapters currently require manual launch; the trusted host APIs support execution and waiting outside the model. Read [Managed attempt workspaces](docs/managed-workspaces.md) for setup, authentication, checkpoint publication, recovery and current rollout limits.
 
 ## Edge cases (researched, reproduced, fixed)
 
@@ -309,6 +316,13 @@ int paused [--prune [--days 30]]
 int worktree add <name> [--base <ref>] [--branch <b>] [--dir <path>] | worktree list | worktree remove <name> [--force]
 int wait <seconds | ISO time> [--max 240]
 int stats [--since 7d] [--project <id>] [--json]
+int project link <id> --root <repo> --repository <owner/name>
+int project inspect|verify <id> [--json]
+int runner init|status [--json]
+int agent list [--json]
+int workspace list|reconcile [--json]
+int workspace watch <attempt> [--provider codex] [--api <base-url>] [--once] [--new-session]
+int version
 int print-execute | print-pause | print-resume
 ```
 
@@ -317,9 +331,8 @@ int print-execute | print-pause | print-resume
   repo-relative paths.
 - `--toolset` chooses which Introsio tools the agents load, and is remembered.
   `developer` (the default) plans and executes. `execute` is the slim set for
-  running a plan that already exists — the 13 tools of the claim → complete loop,
-  pause / resume and the hand-off, about a third of the tool definitions an agent
-  carries on every turn. It cannot create or edit a plan; switch back with
+  running a plan that already exists, including worker sessions, the execution loop,
+  workspace/artifact tools, pause / resume and the hand-off. It cannot create or edit a plan; switch back with
   `int setup --toolset developer`.
 - `--url` points the agents at another MCP server, such as a local backend; it is
   remembered.
@@ -364,29 +377,15 @@ Tests: `npm test` in this folder. They use plain
 Hook formats follow each agent's documentation as of October 2026. Agents change
 these often: run `int doctor` after updating an agent.
 
-## Publishing a release (maintainers)
+## Contributing and releases
 
-The package is `introsio` on npm (commands `int` and `introsio`).
+Edit the CLI in the Introsio monorepo's `agent-kit/` folder. The standalone
+[Introsio-cli repository](https://github.com/introsio/Introsio-cli) mirrors that
+folder. Both checkouts can run `npm test` without installing dependencies.
 
-1. Bump `version` in `package.json` and describe the release in `CHANGELOG.md` (`int doctor` tells users on older hooks to re-run `int setup`), and merge.
-2. Add the repository secret `NPM_TOKEN` once (an npm Automation token that may publish `introsio`).
-3. Tag the release; `.github/workflows/agent-kit-release.yml` runs the tests, checks the tag against the version, and publishes with provenance:
-
-```bash
-git tag agent-kit-v0.4.0 && git push origin agent-kit-v0.4.0
-```
-
-To publish by hand instead: `npm login`, then `npm publish` from this folder (the tests run first via `prepublishOnly`).
-
-The code is edited only in the Introsio monorepo's `agent-kit/` folder. The
-standalone [Introsio-cli](https://github.com/introsio/Introsio-cli) repository is
-a mirror of that folder, updated from the monorepo root (never edited directly):
-
-```bash
-git fetch cli
-git subtree split --prefix=agent-kit -b cli-only
-git push cli cli-only:main
-```
+See [Releasing to GitHub and npm](docs/releasing.md) for the local review checks,
+mirror update, version tags and publishing workflow. npm publishes run from the
+standalone repository so provenance matches the package's repository URL.
 
 ## License
 

@@ -10,6 +10,8 @@ import { provisionWorkspace,listWorkspaces } from '../runner/workspaceManager.mj
 import { workspacePaths,readJournal,saveJournal } from '../runner/workspaceJournal.mjs';
 import { runWorkspaceProcess } from '../runner/supervisedProcess.mjs';
 import { runWorkerOnce } from '../runner/runnerController.mjs';
+import { runWorkerLoop } from '../runner/runnerLoop.mjs';
+import { captureWorkspaceArtifact } from '../runner/workspaceArtifacts.mjs';
 import { beginProcessRecord,readProcessRecord } from '../runner/processJournal.mjs';
 const projectId='0123456789abcdef01234567',repository='example/repo';
 const git=(cwd,...args)=>execFileSync('git',args,{cwd,stdio:['ignore','pipe','pipe']}).toString().trim();
@@ -55,6 +57,37 @@ test('authorization, traversal and foreign attempts fail closed',async t=>{
     await assert.rejects(provisionWorkspace(a,{...opts,authorizeAttempt:async id=>({...await opts.authorizeAttempt(id),active:false})}),/stale/);
     await assert.rejects(provisionWorkspace(a,{...opts,authorizeAttempt:async id=>({...await opts.authorizeAttempt(id),repository:'other/repo'})}),/does not match/);
     assert.equal(listWorkspaces(env).length,0);
+});
+
+test('reserved dependency commits are fetched exactly and changed reservations preserve active work',async t=>{
+    const {root,make,opts}=await fixture(t);
+    const artifactHead=git(root,'rev-parse','HEAD');
+    fs.writeFileSync(path.join(root,'dependency.txt'),'verified dependency');
+    git(root,'add','.');git(root,'commit','-m','integrate dependency');
+    const integrationSha=git(root,'rev-parse','HEAD');
+    const id={...make(),baseSha:integrationSha};
+    let snapshot={baseSha:integrationSha,signature:'a'.repeat(64),inputs:[{integrationSha,artifactHeadSha:artifactHead}]};
+    const fetched=[];
+    const options={...opts,authorizeAttempt:async identity=>({...await opts.authorizeAttempt(identity),dependencySnapshot:snapshot}),
+        fetchCommit:async(_link,identity)=>{fetched.push(identity.baseSha);}};
+    const workspace=await provisionWorkspace(id,options);
+    assert.deepEqual(fetched,[integrationSha,integrationSha,artifactHead]);
+    assert.equal(fs.readFileSync(path.join(workspace.cwd,'dependency.txt'),'utf8'),'verified dependency');
+    fs.writeFileSync(path.join(workspace.cwd,'local.txt'),'retain active work');
+    snapshot={...snapshot,signature:'b'.repeat(64)};
+    await assert.rejects(provisionWorkspace(id,options),/Dependency reservation changed/);
+    assert.equal(git(workspace.cwd,'rev-parse','HEAD'),integrationSha);
+    assert.equal(fs.readFileSync(path.join(workspace.cwd,'local.txt'),'utf8'),'retain active work');
+});
+
+test('a dependency commit absent from the reserved base prevents launch',async t=>{
+    const {root,make,opts}=await fixture(t);
+    const id=make();
+    fs.writeFileSync(path.join(root,'future.txt'),'future');
+    git(root,'add','.');git(root,'commit','-m','later dependency');
+    const future=git(root,'rev-parse','HEAD');
+    await assert.rejects(provisionWorkspace(id,{...opts,authorizeAttempt:async identity=>({...await opts.authorizeAttempt(identity),
+        dependencySnapshot:{baseSha:id.baseSha,signature:'a'.repeat(64),inputs:[{integrationSha:future,artifactHeadSha:future}]}})}),/does not contain/);
 });
 test('interrupted provisioning preserves unexpected dirty files and quarantines',async t=>{
     const {env,make,opts}=await fixture(t);
@@ -128,4 +161,45 @@ test('runner checkpoints a completed child without falsely completing the task',
     assert.equal(calls.length,1);
     assert.equal(fs.existsSync(path.join(workspacePaths(identity,env).dir,'checkpoints',result.checkpoint.checkpointId+'.json')),true);
     assert.equal(fs.readFileSync(path.join(workspacePaths(identity,env).checkout,'retained.txt'),'utf8'),'retain');
+});
+
+for (const uncertain of ['provider', 'journal']) test(`confirmed completion cannot bypass ${uncertain} termination review`,async t=>{
+    const {env,make,opts}=await fixture(t);
+    const identity=make();
+    let claims=0,waits=0;
+    const session={projectId,wait:async()=>{waits++;return {reason:'ready',cursor:1};},
+        claim:async()=>{claims++;return {claimed:true,identity,task:{id:identity.taskId}};},
+        authorizeAttempt:opts.authorizeAttempt,complete:async()=>({task:{id:identity.taskId,completed:true}})};
+    const result=await runWorkerLoop({session,projectId,env,fetchCommit:opts.fetchCommit,capabilities:{launch:true},
+        executor:async({completeTask})=>{
+            await completeTask({outcome:{summary:'done'}});
+            if(uncertain==='journal')beginProcessRecord(identity,env);
+            return {status:uncertain==='provider'?'termination-unconfirmed':'exited'};
+        }});
+    assert.equal(result.status,'review-required');
+    assert.equal(claims,1);assert.equal(waits,1);
+    assert.ok(fs.existsSync(workspacePaths(identity,env).checkout));
+});
+
+for (const allowed of [false,true]) test(`checkpoint publication obeys the policy guard (${allowed})`,async t=>{
+    const {env,make,opts}=await fixture(t);
+    const identity=make(),workspace=await provisionWorkspace(identity,opts);
+    const folder=path.join(workspace.cwd,'.github');fs.mkdirSync(folder);
+    fs.writeFileSync(path.join(folder,'gate.txt'),'changed trusted source');
+    git(workspace.cwd,'add','.');git(workspace.cwd,'commit','-m','change gate');
+    const headSha=git(workspace.cwd,'rev-parse','HEAD'),artifactId='333333333333333333333333';
+    const session={authorizeAttempt:async identity=>({...await opts.authorizeAttempt(identity),repositoryId:'123'}),
+        recordArtifact:async()=>({...identity,headSha,repositoryId:'123',artifactId,branch:`introsio/checkpoints/${identity.attemptId}/${artifactId}`}),
+        verifyArtifact:async()=>({state:'missing',publicationGuard:{allowed,protectedPaths:['.github/']}})};
+    await assert.rejects(captureWorkspaceArtifact({identity,session,publish:true,env}),allowed?/trusted verification sources/:/blocks checkpoint publication/);
+    if (allowed) {
+        const authorize = session.authorizeAttempt;
+        session.verifyArtifact = async () => ({ state: 'missing', publicationGuard: { allowed: true, protectedPaths: [] } });
+        session.authorizeAttempt = async (attempt, options) => {
+            if (options?.publication) throw new Error('Project paused after preflight.');
+            return authorize(attempt);
+        };
+        await assert.rejects(captureWorkspaceArtifact({ identity, session, publish: true, env }), /Project paused after preflight/);
+    }
+    assert.equal(git(workspace.cwd,'rev-parse','HEAD'),headSha);
 });

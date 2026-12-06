@@ -1,0 +1,23 @@
+[
+  "getProjects",
+  "getProjectState",
+  "getProjectContext",
+  "getExecutionWaves",
+  "getTaskById",
+  "getReadySubtasks",
+  "registerWorkerSession",
+  "waitForWork",
+  "renewWorkerSession",
+  "revokeWorkerSession",
+  "claimTask",
+  "pinWorkspaceAttempt",
+  "recordWorkspaceArtifact",
+  "getTaskArtifact",
+  "getWorkspaceAuthority",
+  "updateSubtask",
+  "updateTask",
+  "completeTask",
+  "pauseTask",
+  "updateProjectState",
+  "recordProjectDecision"
+]

@@ -55,6 +55,22 @@ function ensureCommit(link,id) {
     if (value(link.localRoot,['cat-file','-t',id.baseSha])!=='commit' ||
         value(link.localRoot,['rev-parse','--verify',id.baseSha+'^{commit}'])!==id.baseSha) throw new Error('Pinned object is not the exact commit.');
 }
+async function verifyDependencyCommits(link, identity, snapshot, fetchCommit) {
+    if (!snapshot) return;
+    if (snapshot.baseSha !== identity.baseSha || !/^[a-f0-9]{64}$/.test(snapshot.signature ?? '') ||
+        !Array.isArray(snapshot.inputs) || snapshot.inputs.length > 20) throw new Error('Invalid dependency reservation.');
+    const heads = [...new Set(snapshot.inputs.flatMap(input => [input.integrationSha, input.artifactHeadSha]))];
+    if (!heads.every(sha => /^[a-f0-9]{40}$/.test(sha ?? ''))) throw new Error('Full dependency commit IDs are required.');
+    for (const sha of heads) {
+        await fetchCommit(link, { ...identity, baseSha: sha });
+        ensureCommit(link, { baseSha: sha });
+    }
+    for (const input of snapshot.inputs) {
+        if (!git(link.localRoot, ['merge-base', '--is-ancestor', input.integrationSha, identity.baseSha], 30000, true).ok) {
+            throw new Error('The pinned workspace does not contain the verified dependency commit.');
+        }
+    }
+}
 /** Internal runner API: only a trusted transport may supply authorizeAttempt.
  * No provisioning CLI is exposed until the authenticated claim adapter exists.
  * The fetch dependency is injectable for isolated real-Git fixture tests. */
@@ -93,14 +109,19 @@ export async function provisionWorkspace(input, { env=process.env, authorizeAtte
         };
         if (record && !match(record,id,link)) throw new Error('Workspace journal identity mismatch; preserve for recovery.');
         if (record?.state==='quarantined') throw new Error('Workspace quarantined; explicit recovery required.');
+        if (record?.dependencySignature && record.dependencySignature !== current.dependencySnapshot?.signature) {
+            return quarantine('Dependency reservation changed during the attempt.');
+        }
         if (!record) {
             if (fs.lstatSync(paths.checkout,{throwIfNoEntry:false})) throw new Error('Unregistered checkout exists; preserve for recovery.');
-            record = {version:1,...id,repository:link.repository,commonDir:link.commonDir,state:'provisioning',createdAt:new Date().toISOString()};
+            record = {version:1,...id,repository:link.repository,commonDir:link.commonDir,state:'provisioning',createdAt:new Date().toISOString(),
+                ...(current.dependencySnapshot ? { dependencySignature: current.dependencySnapshot.signature } : {})};
             saveJournal(paths.file,record);
         }
         let existing;
         try { existing=inspectCheckout(record,paths); } catch { return quarantine('Workspace Git identity could not be verified.'); }
         if (existing.exists) {
+            await verifyDependencyCommits(link, id, current.dependencySnapshot, fetchCommit);
             if (record.state==='provisioning' && (existing.head!==id.baseSha || existing.dirty)) return quarantine('Interrupted provisioning contains unexpected work.');
             if (record.state!=='ready') saveJournal(paths.file,{...record,state:'ready'});
             return { ...id, cwd:paths.checkout, branch:branchFor(id), reused:true };
@@ -111,6 +132,7 @@ export async function provisionWorkspace(input, { env=process.env, authorizeAtte
             return quarantine('Attempt branch already exists without its checkout.');
         await fetchCommit(link,id);
         ensureCommit(link,id);
+        await verifyDependencyCommits(link, id, current.dependencySnapshot, fetchCommit);
         const final=await authorize();
         if(final.repository.toLowerCase()!==link.repository) throw new Error('Server repository changed before provisioning.');
         const last=verifyProjectLink(id.projectId,env);

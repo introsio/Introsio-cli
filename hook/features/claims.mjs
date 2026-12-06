@@ -119,6 +119,8 @@ export function applyIntrosioResult(session, { name, args = {}, result }, now) {
 				leaseMs: expiresAt ? Math.max(60_000, expiresAt - now) : 30 * 60_000,
 				nudgedAt: null,
 				repository: data.repository ?? null,
+				integration: data.task.integration ?? null,
+				dependencySnapshot: data.dependencySnapshot ?? null,
 				branch: data.task.outcome?.branch ?? previous?.branch ?? null,
 				files: extractPaths(data.task.description),
 				subtasks: countSubtasks(data.task),

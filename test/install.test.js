@@ -51,10 +51,11 @@ test('the published package: both command names, and every file it needs ships',
 	const packed = spawnSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: KIT, encoding: 'utf8', shell: process.platform === 'win32' });
 	assert.equal(packed.status, 0, packed.stderr);
 	const files = JSON.parse(packed.stdout)[0].files.map((file) => file.path);
-	for (const needed of ['cli.mjs', 'hook/introsio-hook.mjs', 'hook/engine.mjs', 'templates/execute.md', 'opencode/introsio.template.js', 'agents/claude.mjs', 'lib/lock.mjs', 'README.md']) {
+	for (const needed of ['cli.mjs', 'hook/introsio-hook.mjs', 'hook/engine.mjs', 'templates/execute.md', 'templates/pause.md', 'templates/resume.md', 'opencode/introsio.template.js', 'agents/claude.mjs', 'lib/lock.mjs', 'runner/runnerLoop.mjs', 'runner/runnerTransport.mjs', 'runner/managedActivity.mjs', 'docs/managed-workspaces.md', 'docs/releasing.md', 'README.md', 'CHANGELOG.md', 'LICENSE']) {
 		assert.ok(files.includes(needed), `${needed} must be in the package`);
 	}
 	assert.ok(!files.some((file) => file.startsWith('test/')), 'tests are not shipped');
+	assert.ok(!files.some((file) => file.startsWith('.github/')), 'GitHub workflows are not shipped');
 	// Windows has no executable bit (npm writes .cmd shims there); elsewhere the bin must be executable.
 	if (process.platform !== 'win32') assert.ok(fs.statSync(path.join(KIT, 'cli.mjs')).mode & 0o100, 'cli.mjs is executable');
 	assert.match(fs.readFileSync(path.join(KIT, 'cli.mjs'), 'utf8'), /^#!\/usr\/bin\/env node/, 'the bin starts with a node shebang');
@@ -235,11 +236,18 @@ test('--toolset switches the tools the agents load, is remembered, and keeps a c
 // Every tool a kit command or a hook message tells the agent to call must exist in the slim
 // `execute` toolset, or an agent set up with --toolset execute is told to call a tool it lacks.
 test('the execute toolset has every tool the kit commands name', () => {
-	// The list lives in toolsets.js (tools/index.js re-exports it).
-	const index = read(path.join(KIT, '..', 'backend-node', 'src', 'mcp', 'tools', 'toolsets.js'));
-	const list = index.slice(index.indexOf('export const EXECUTE_TOOLS'), index.indexOf(']);', index.indexOf('export const EXECUTE_TOOLS')));
-	const tools = new Set([...list.matchAll(/'([A-Za-z]+)'/g)].map((match) => match[1]));
-	assert.ok(tools.size >= 10, 'the list was read');
+	// The snapshot keeps the standalone CLI mirror testable without the backend.
+	// In the monorepo it must also match the authoritative server list.
+	const snapshot = json(path.join(KIT, 'test', 'fixtures', 'execute-tools.json'));
+	const source = path.join(KIT, '..', 'backend-node', 'src', 'mcp', 'tools', 'toolsets.js');
+	if (fs.existsSync(source)) {
+		const index = read(source);
+		const list = index.slice(index.indexOf('export const EXECUTE_TOOLS'), index.indexOf(']);', index.indexOf('export const EXECUTE_TOOLS')));
+		const current = [...list.matchAll(/'([A-Za-z]+)'/g)].map((match) => match[1]);
+		assert.deepEqual(snapshot, current, 'update test/fixtures/execute-tools.json with the server toolset');
+	}
+	const tools = new Set(snapshot);
+	assert.ok(tools.size >= 10, 'the execute tool contract was read');
 	for (const template of ['execute.md', 'pause.md', 'resume.md']) {
 		const text = read(path.join(KIT, 'templates', template));
 		for (const [, name] of text.matchAll(/\b((?:get|update|claim|complete|pause|record)[A-Z][A-Za-z]+)\b/g)) {

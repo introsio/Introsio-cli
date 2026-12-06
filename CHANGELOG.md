@@ -6,6 +6,39 @@ project uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.0] - Unreleased draft
+
+Run `int setup` again after updating, then `int doctor`, to refresh the installed
+hook engine. Managed execution requires an authorized host and an eligible server
+rollout; vendor adapters currently retain manual launch.
+
+### Added
+- Local runner identity (`int runner init|status`), explicit project checkout
+  links (`int project link|inspect|verify`) and provider discovery (`int agent list`).
+- Managed attempt inspection and reconciliation (`int workspace list|reconcile`),
+  pinned worktrees, durable attempt/process journals and conservative recovery.
+- File activity reporting (`int workspace watch`) with independent reporting
+  sessions and workspace provenance.
+- Immutable committed checkpoints, structured handovers and explicit protected
+  checkpoint publication through trusted host APIs.
+- A protocol-v2 runner transport and trusted host loop that waits outside the
+  model, checks capabilities, fetches exact dependency commits and retains work
+  when authority or process termination is uncertain.
+- Packaged managed-workspace and release guides, standalone GitHub CI and an npm
+  trusted-publishing workflow in the CLI mirror.
+
+### Changed
+- Worker execution procedures use server-issued sessions, fenced attempt identity
+  and stable request IDs for retries. Managed input hooks use integration evidence.
+- README installation, update instructions and command reference describe current
+  capabilities. Service architecture links work from npm and the GitHub mirror.
+- npm publishing moves to the standalone repository so provenance matches package
+  metadata; monorepo release tags validate without publishing.
+
+### Fixed
+- Standalone clone tests use an Execute toolset snapshot, checked against the
+  server contract when running inside the monorepo.
+
 ## [0.4.0]
 
 Parallel agents on one project. Run `int setup` again after updating: the

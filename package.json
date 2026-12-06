@@ -1,7 +1,7 @@
 {
   "name": "introsio",
-  "version": "0.4.0",
-  "description": "Connect any coding agent to Introsio, run a Developer Mode project with /introsio-execute, and keep Introsio updated with hooks.",
+  "version": "0.5.0",
+  "description": "Connect coding agents to Introsio with MCP, execution hooks, pause/resume, parallel worktrees and managed attempt workspace tooling.",
   "type": "module",
   "bin": {
     "int": "cli.mjs",
@@ -19,6 +19,7 @@
     "opencode",
     "templates",
     "README.md",
+    "docs",
     "LICENSE",
     "CHANGELOG.md"
   ],

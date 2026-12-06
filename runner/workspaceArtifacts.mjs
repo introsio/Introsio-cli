@@ -74,7 +74,16 @@ export async function captureWorkspaceArtifact({
     // already present. A moved, unprotected or invalid range is left alone.
     const before = await session.verifyArtifact(artifact.artifactId);
     if (before.state !== 'missing') return before;
-    await session.authorizeAttempt(identity);
+    if (before.publicationGuard) {
+        const guard = before.publicationGuard;
+        if (guard.allowed !== true || !Array.isArray(guard.protectedPaths)) throw new Error('The repository verification policy blocks checkpoint publication.');
+        const delta = git(directory, ['diff', '--name-only', '--no-renames', '-z', authority.baseSha, headSha, '--'], 15000);
+        if (delta.status !== 0 || delta.stdout.split('\0').filter(Boolean).some(file => guard.protectedPaths.some(prefix =>
+            file === prefix || file.startsWith(prefix.endsWith('/') ? prefix : prefix + '/')))) {
+            throw new Error('Checkpoint changes trusted verification sources; publish only through supervised review.');
+        }
+    }
+    await session.authorizeAttempt(identity, { publication: true });
     const checked = verifyProjectLink(identity.projectId, env);
     if (checked.repository !== link.repository || checked.commonDir !== link.commonDir ||
         inspectWorkspace(identity, env).head !== headSha) throw new Error('Workspace or repository changed before the checkpoint push.');

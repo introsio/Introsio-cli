@@ -3,7 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { attemptIdentity } from './workspaceJournal.mjs';
 const DEFAULT='https://api.introsio.app/mcp?toolset=execute';
-const ALLOWED=new Set(['registerWorkerSession','renewWorkerSession','revokeWorkerSession','claimTask','pinWorkspaceAttempt','getWorkspaceAuthority','recordWorkspaceArtifact','pauseTask','completeTask','updateSubtask']);
+const ALLOWED=new Set(['registerWorkerSession','renewWorkerSession','revokeWorkerSession','claimTask','waitForWork','pinWorkspaceAttempt','getWorkspaceAuthority','recordWorkspaceArtifact','pauseTask','completeTask','updateSubtask']);
 const ID=/^[a-f0-9]{24}$/;
 const TOKEN=/^[a-f0-9]{64}$/;
 const MAX_BYTES=2*1024*1024;
@@ -43,12 +43,16 @@ function decode(text,contentType,id){
 export function createRunnerTransport({getAccessToken,url=DEFAULT,allowLoopback=false,timeoutMs=15000,fetchImpl=fetch}={}){
     if(typeof getAccessToken!=='function'||!Number.isSafeInteger(timeoutMs)||timeoutMs<100||timeoutMs>60000)throw error('Invalid runner transport configuration.');
     const target=endpoint(url,allowLoopback);
-    return Object.freeze({async call(name,args){
+    return Object.freeze({async call(name,args,{signal}={}){
         if(!ALLOWED.has(name))throw error('Unsupported runner operation.');
         const bearer=await getAccessToken();
         if(typeof bearer!=='string'||!bearer||bearer.length>16384||/[\s]/.test(bearer))throw error('Valid OAuth access token required.');
         const id=randomUUID(),controller=new AbortController();
-        const timer=setTimeout(()=>controller.abort(),timeoutMs);
+        const abort=()=>controller.abort();
+        signal?.addEventListener('abort',abort,{once:true});
+        if(signal?.aborted)controller.abort();
+        const deadline=name==='waitForWork'?Math.max(timeoutMs,Math.min(30000,((args.timeoutSeconds??20)+5)*1000)):timeoutMs;
+        const timer=setTimeout(()=>controller.abort(),deadline);
         try{
             const response=await fetchImpl(target,{method:'POST',redirect:'error',signal:controller.signal,
                 headers:{authorization:'Bearer '+bearer,'content-type':'application/json',accept:'application/json, text/event-stream'},
@@ -56,20 +60,20 @@ export function createRunnerTransport({getAccessToken,url=DEFAULT,allowLoopback=
             if(response.status!==200){await response.body?.cancel().catch(()=>{});throw error('MCP HTTP request refused.',response.status===401?'RUNNER_UNAUTHENTICATED':'RUNNER_HTTP_ERROR');}
             return decode(await readBounded(response),response.headers.get('content-type')??'',id);
         }catch(e){if(e?.code?.startsWith('RUNNER_')||/^[A-Z0-9_]{1,64}$/.test(e?.code??''))throw error('Runner request failed.',e.code);throw error('Runner request failed.');}
-        finally{clearTimeout(timer);}
+        finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
     }});
 }
-export async function openRunnerSession({transport,projectId}){
+export async function openRunnerSession({transport,projectId,profile}){
     if(typeof projectId!=='string'||!ID.test(projectId)||typeof transport?.call!=='function')throw error('Invalid runner project.');
-    const registered=await transport.call('registerWorkerSession',{projectId,protocolVersion:2});
+    const registered=await transport.call('registerWorkerSession',{projectId,protocolVersion:2,...(profile?{profile}:{})});
     if(registered?.protocolVersion!==2||registered.projectId!==projectId||!TOKEN.test(registered.workerSession??'')||
         typeof registered.workerId!=='string'||!/^[A-Za-z0-9._:-]{1,64}$/.test(registered.workerId)||
         !(Date.parse(registered.expiresAt)>Date.now()))throw error('Protocol v2 worker registration required.');
     // The credential is private to this closure. Never return it from session APIs.
     const auth={workerSession:registered.workerSession,workerId:registered.workerId};
-    let closed=false,held=null,claimKey=null,busy=false;
+    let closed=false,held=null,claimKey=null,busy=false,waiting=false;
     function live(){if(closed)throw error('Runner session closed.');}
-    const call=(name,args)=>{live();return transport.call(name,{...args,...auth});};
+    const call=(name,args,options)=>{live();return transport.call(name,{...args,...auth},options);};
     function ref(identity){return {projectId,taskId:identity.taskId,attempt:{attemptId:identity.attemptId,fence:identity.fence,generation:identity.generation}};}
     function verify(packet,expected){
         const id=attemptIdentity(packet);
@@ -80,11 +84,11 @@ export async function openRunnerSession({transport,projectId}){
     }
     const session={
         workerId:registered.workerId,projectId,
-        async claim(){
-            live();if(busy||held)throw error('Worker already has an unresolved claim.');
+        async claim(options={}){
+            live();if(busy||held||waiting)throw error('Worker already has an unresolved claim or wait.');
             busy=true;claimKey??=randomUUID();
             try{
-                const response=await call('claimTask',{projectId,claimKey});
+                const response=await call('claimTask',{projectId,claimKey,...(options.taskId?{taskId:options.taskId,resume:options.resume===true}:{})});
                 if(response?.claimed===false){claimKey=null;return {claimed:false,reason:String(response.reason??'unavailable')};}
                 if(response?.claimed!==true||response.workerId!==auth.workerId||!ID.test(response.task?.id??''))throw error('Invalid claim response.');
                 const a=response.attempt;
@@ -95,14 +99,25 @@ export async function openRunnerSession({transport,projectId}){
                 const pin=await call('pinWorkspaceAttempt',ref(expected));
                 const id=verify(pin,expected);
                 held=id;claimKey=null;
-                return {claimed:true,identity:id,repository:pin.repository,task:response.task,inputs:response.inputs??[]};
+                return {claimed:true,identity:id,repository:pin.repository,task:response.task,inputs:response.inputs??[],
+                    dependencySnapshot:pin.dependencySnapshot??response.dependencySnapshot};
             }finally{busy=false;}
         },
-        async authorizeAttempt(identity){
+        async wait(cursor=0,{signal,timeoutSeconds=20}={}){
+            live();if(held||busy||claimKey||waiting)throw error('Resolve active work before waiting.');
+            waiting=true;
+            try{
+                const response=await call('waitForWork',{projectId,cursor,timeoutSeconds},{signal});
+                if(!Number.isSafeInteger(response?.cursor)||response.cursor<cursor||typeof response.reason!=='string')throw error('Invalid wake cursor.');
+                return response;
+            }finally{waiting=false;}
+        },
+        async authorizeAttempt(identity, { publication = false } = {}){
             const id=attemptIdentity(identity);
             if(!held||!Object.keys(id).every(k=>held[k]===id[k]))throw error('Attempt is not held by this runner.');
-            const packet=await call('getWorkspaceAuthority',ref(id));
+            const packet=await call('getWorkspaceAuthority', { ...ref(id), ...(publication && { publication: true }) });
             if(verify(packet,id).baseSha!==id.baseSha)throw error('Pinned SHA changed.');
+            if (publication && packet.publicationAllowed !== true) throw error('Checkpoint publication is unavailable for this attempt.');
             return packet;
         },
         async recordArtifact(artifact) {
@@ -113,7 +128,13 @@ export async function openRunnerSession({transport,projectId}){
             if (!held || busy || typeof artifactId !== 'string' || !ID.test(artifactId)) throw error('A held attempt and artifact ID are required.');
             return call('recordWorkspaceArtifact', { ...ref(held), verifyArtifactId: artifactId });
         },
-        async renew(){return call('renewWorkerSession',{});},
+        async renew(profile){return call('renewWorkerSession',profile?{profile}:{});},
+        async complete({outcome,completedSubtasks=[]}){
+            if(!held||busy||waiting)throw error('No stable held attempt.');
+            const result=await call('completeTask',{...ref(held),outcome,completedSubtasks});
+            if(result?.task?.id!==held.taskId||result.task.completed!==true)throw error('Completion was not confirmed by the server.');
+            held=null;claimKey=null;return result;
+        },
         async pause(handoff){
             if(!held||busy)throw error('No stable held attempt.');
             const {taskId,attempt}=ref(held);
@@ -121,7 +142,7 @@ export async function openRunnerSession({transport,projectId}){
             held=null;claimKey=null;return result;
         },
         async close(){
-            if(held||busy||claimKey)throw error('Unresolved claim; preserve it before closing.');
+            if(held||busy||claimKey||waiting)throw error('Unresolved claim or wait; preserve it before closing.');
             const result=await call('revokeWorkerSession',{});closed=true;return result;
         }
     };
