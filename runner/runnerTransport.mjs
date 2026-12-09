@@ -1,12 +1,14 @@
 // Stateless MCP transport. The bearer is supplied in memory by the authorized
 // host; it is never written to disk, passed to an agent, or sent to a redirect.
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { attemptIdentity } from './workspaceJournal.mjs';
 const DEFAULT='https://api.introsio.app/mcp?toolset=execute';
-const ALLOWED=new Set(['registerWorkerSession','renewWorkerSession','revokeWorkerSession','claimTask','waitForWork','pinWorkspaceAttempt','getWorkspaceAuthority','recordWorkspaceArtifact','pauseTask','completeTask','updateSubtask']);
+const ALLOWED=new Set(['registerWorkerSession','renewWorkerSession','revokeWorkerSession','claimTask','waitForWork','pinWorkspaceAttempt','getWorkspaceAuthority','renewWorkspaceAttempt','getTaskArtifact','recordWorkspaceArtifact','pauseTask','completeTask','updateSubtask']);
 const ID=/^[a-f0-9]{24}$/;
 const TOKEN=/^[a-f0-9]{64}$/;
 const MAX_BYTES=2*1024*1024;
+const ambiguous = failure => !failure.code || ['RUNNER_HTTP_ERROR', 'RUNNER_TRANSPORT_ERROR'].includes(failure.code);
 function error(message,code='RUNNER_TRANSPORT_ERROR'){return Object.assign(new Error(message),{code});}
 function endpoint(value,allowLoopback){
     const url=new URL(value);
@@ -71,7 +73,7 @@ export async function openRunnerSession({transport,projectId,profile}){
         !(Date.parse(registered.expiresAt)>Date.now()))throw error('Protocol v2 worker registration required.');
     // The credential is private to this closure. Never return it from session APIs.
     const auth={workerSession:registered.workerSession,workerId:registered.workerId};
-    let closed=false,held=null,pendingClaim=null,busy=false,waiting=false;
+    let closed=false,held=null,pendingClaim=null,pendingCompletion=null,busy=false,waiting=false;
     function live(){if(closed)throw error('Runner session closed.');}
     const call=(name,args,options)=>{live();return transport.call(name,{...args,...auth},options);};
     function ref(identity){return {projectId,taskId:identity.taskId,attempt:{attemptId:identity.attemptId,fence:identity.fence,generation:identity.generation}};}
@@ -107,17 +109,22 @@ export async function openRunnerSession({transport,projectId,profile}){
                 const id=verify(pin,expected);
                 held=id;pendingClaim=null;
                 return {claimed:true,identity:id,repository:pin.repository,task:response.task,inputs:response.inputs??[],
-                    dependencySnapshot:pin.dependencySnapshot??response.dependencySnapshot};
+                    leaseExpiresAt:pin.expiresAt,dependencySnapshot:pin.dependencySnapshot??response.dependencySnapshot};
             }finally{busy=false;}
         },
-        async wait(cursor=0,{signal,timeoutSeconds=20}={}){
+        async wait(cursor=0,{signal,timeoutSeconds=20,taskId}={}){
             live();if(held||busy||pendingClaim||waiting)throw error('Resolve active work before waiting.');
             waiting=true;
             try{
-                const response=await call('waitForWork',{projectId,cursor,timeoutSeconds},{signal});
+                const response=await call('waitForWork',{projectId,cursor,timeoutSeconds,...(taskId && {taskId})},{signal});
                 if(!Number.isSafeInteger(response?.cursor)||response.cursor<cursor||typeof response.reason!=='string')throw error('Invalid wake cursor.');
                 return response;
             }finally{waiting=false;}
+        },
+        async readArtifact(artifactId, { section = 'summary', path, offset, limit, signal } = {}) {
+            live();
+            if (!ID.test(artifactId ?? '')) throw error('A valid task artifact ID is required.');
+            return transport.call('getTaskArtifact', { projectId, artifactId, section, path, offset, limit }, { signal });
         },
         async authorizeAttempt(identity, { publication = false } = {}){
             const id=attemptIdentity(identity);
@@ -125,6 +132,13 @@ export async function openRunnerSession({transport,projectId,profile}){
             const packet=await call('getWorkspaceAuthority', { ...ref(id), ...(publication && { publication: true }) });
             if(verify(packet,id).baseSha!==id.baseSha)throw error('Pinned SHA changed.');
             if (publication && packet.publicationAllowed !== true) throw error('Checkpoint publication is unavailable for this attempt.');
+            return packet;
+        },
+        async renewAttempt(identity, { signal } = {}) {
+            const id = attemptIdentity(identity);
+            if (!held || !Object.keys(id).every(key => held[key] === id[key])) throw error('Attempt is not held by this runner.');
+            const packet = await call('renewWorkspaceAttempt', ref(id), { signal });
+            if (verify(packet, id).baseSha !== id.baseSha) throw error('Pinned SHA changed.');
             return packet;
         },
         async recordArtifact(artifact) {
@@ -138,12 +152,32 @@ export async function openRunnerSession({transport,projectId,profile}){
         async renew(profile){return call('renewWorkerSession',profile?{profile}:{});},
         async complete({outcome,completedSubtasks=[]}){
             if(!held||busy||waiting)throw error('No stable held attempt.');
-            const result=await call('completeTask',{...ref(held),outcome,completedSubtasks});
-            if(result?.task?.id!==held.taskId||result.task.completed!==true)throw error('Completion was not confirmed by the server.');
-            held=null;pendingClaim=null;return result;
+            const payload = { ...ref(held), outcome, completedSubtasks };
+            if (pendingCompletion && !isDeepStrictEqual(payload, pendingCompletion.payload)) {
+                throw error('Retry the original completion before changing its payload.');
+            }
+            const alreadyPending = Boolean(pendingCompletion);
+            pendingCompletion ??= { payload: structuredClone(payload), requestId: randomUUID() };
+            const request = { ...pendingCompletion.payload, requestId: pendingCompletion.requestId };
+            busy = true;
+            try {
+                let result;
+                try { result = await call('completeTask', request); }
+                catch (failure) {
+                    if (!ambiguous(failure)) {
+                        if (!alreadyPending) pendingCompletion = null;
+                        throw failure;
+                    }
+                    result = await call('completeTask', request);
+                }
+                if (result?.task?.id !== held.taskId || result.task.completed !== true) throw error('Completion was not confirmed by the server.');
+                held = null; pendingClaim = null; pendingCompletion = null;
+                return result;
+            } finally { busy = false; }
         },
         async pause(handoff){
             if(!held||busy)throw error('No stable held attempt.');
+            if (pendingCompletion) throw error('Resolve the pending completion before pausing this attempt.');
             const {taskId,attempt}=ref(held);
             const result=await call('pauseTask',{taskId,attempt,handoff,release:false});
             held=null;pendingClaim=null;return result;

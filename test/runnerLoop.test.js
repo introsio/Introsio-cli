@@ -1,9 +1,28 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runWorkerLoop } from '../runner/runnerLoop.mjs';
+import { keepAttemptAlive } from '../runner/runnerController.mjs';
+import { once } from 'node:events';
 
 const projectId = 'a'.repeat(24);
 const capabilities = { launch: true, resume: true };
+
+test('the host renews a held lease and signals loss when its fence is refused', { timeout: 10000 }, async () => {
+    const identity = { taskId: '1'.repeat(24) };
+    let renewals = 0;
+    const lease = keepAttemptAlive({ async renewAttempt(received) {
+        assert.equal(received, identity);
+        if (++renewals === 2) throw Object.assign(new Error('Fenced'), { code: 'STALE_ATTEMPT' });
+        return { expiresAt: new Date(Date.now() + 1500).toISOString() };
+    } }, { identity, leaseExpiresAt: new Date(Date.now() + 1500).toISOString() });
+    try {
+        assert.equal(lease.signal.aborted, false);
+        await once(lease.signal, 'abort');
+        assert.equal(renewals, 2);
+        assert.equal(lease.signal.aborted, true);
+        assert.equal(lease.lost, 'STALE_ATTEMPT');
+    } finally { lease.stop(); }
+});
 const executor = async () => {};
 
 test('idle polling and duplicate wake signals never invoke the executor without a successful claim', async () => {
@@ -39,6 +58,35 @@ test('healthy active work receives no readiness polling until the executor finis
             return { status: 'completed' };
         } });
     assert.equal(result.status, 'done');
+});
+
+test('a named task can review each integrated input and claims only when all inputs are ready', async () => {
+    const taskId = 'c'.repeat(24);
+    const partial = { taskId, version: 'only-a', integrated: [{ artifactId: 'a' }], pendingTaskIds: ['b'] };
+    const full = { taskId, version: 'a-and-b', integrated: [{ artifactId: 'a' }, { artifactId: 'b' }], pendingTaskIds: [] };
+    const answers = [
+        { reason: 'inputs_updated', cursor: 1, inputProgress: partial },
+        { reason: 'blocked', cursor: 1, inputProgress: partial },
+        { reason: 'ready', cursor: 2, inputProgress: full },
+        { reason: 'done', cursor: 2, inputProgress: full },
+    ];
+    const events = [];
+    const cursors = [];
+    const session = { projectId, wait: async (cursor, options) => {
+        cursors.push(cursor);
+        assert.equal(options.taskId, taskId);
+        return answers.shift();
+    } };
+    const outcome = await runWorkerLoop({ session, projectId, taskId, capabilities, executor,
+        onState: async event => { if (event.status === 'inputs_updated') events.push(event.inputProgress.version); },
+        runOnce: async ({ claimOptions }) => {
+            assert.deepEqual(claimOptions, { taskId });
+            events.push('claim');
+            return { status: 'completed' };
+        } });
+    assert.equal(outcome.status, 'done');
+    assert.deepEqual(events, ['only-a', 'a-and-b', 'claim']);
+    assert.deepEqual(cursors, [0, 1, 1, 2]);
 });
 
 test('manual adapters surface an action without claiming or invoking a model', async () => {

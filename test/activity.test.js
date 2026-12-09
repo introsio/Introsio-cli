@@ -112,6 +112,20 @@ try {
     assert.equal(options.headers.Authorization, 'Bearer account-token');
     assert.equal(options.headers['X-Agent-Session'], 'runner-token');
   });
+  await check('a reset heartbeat retries once on a fresh connection without duplicating other writes', async () => {
+    const requests = [];
+    const reset = new TypeError('fetch failed', { cause: Object.assign(new Error('Reset'), { code: 'ECONNRESET' }) });
+    const transport = activityClient({ accessToken: () => 'test-access', fetcher: async (_url, options) => {
+      requests.push(options);
+      if (options.headers.Connection !== 'close') throw reset;
+      return { ok: true, json: async () => ({ data: { active: true } }) };
+    } });
+    assert.deepEqual(await transport('POST', '/projects/project/session/heartbeat', null, 'test-session'), { active: true });
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0].signal, requests[1].signal);
+    await assert.rejects(transport('POST', '/projects/project/sessions', {}, 'test-session'), reset);
+    assert.equal(requests.length, 3);
+  });
   await check('explicit session replacement preserves pending metadata and hides credentials from CLI output', async () => {
     const previous = readState(root).workspaces[0].telemetry;
     await watchActivity(root, packet.attemptId, { client, once: true, newSession: true });

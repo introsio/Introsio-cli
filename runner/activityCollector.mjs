@@ -80,9 +80,19 @@ export function activityClient({ baseUrl = 'https://api.introsio.app/api/v1', ac
 		if (!access) throw new Error('Set INTROSIO_ACTIVITY_ACCESS_TOKEN outside model context to enable activity reporting.');
 		const controller = new AbortController();
 		const timer = setTimeout(() => controller.abort(), 10000);
+		const endpoint = `${baseUrl.replace(/\/$/, '')}/agent-activity${route}`;
+		const headers = { Authorization: `Bearer ${access}`, 'Content-Type': 'application/json', ...(token ? { 'X-Agent-Session': token } : {}) };
+		const send = (requestHeaders) => fetcher(endpoint, { method, redirect: 'error', signal: controller.signal,
+			headers: requestHeaders, ...(body ? { body: JSON.stringify(body) } : {}) });
 		try {
-			const response = await fetcher(`${baseUrl.replace(/\/$/, '')}/agent-activity${route}`, { method, redirect: 'error', signal: controller.signal,
-				headers: { Authorization: `Bearer ${access}`, 'Content-Type': 'application/json', ...(token ? { 'X-Agent-Session': token } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+			let response;
+			try { response = await send(headers); }
+			catch (error) {
+				// A heartbeat is safe to repeat when a reused connection was closed.
+				if (method !== 'POST' || !route.endsWith('/heartbeat') || controller.signal.aborted ||
+					!['ECONNRESET', 'UND_ERR_SOCKET'].includes(error.cause?.code ?? error.code)) throw error;
+				response = await send({ ...headers, Connection: 'close' });
+			}
 			if (!response.ok) throw Object.assign(new Error(`Activity request refused (${response.status}).`), { status: response.status });
 			return (await response.json()).data;
 		} finally { clearTimeout(timer); }

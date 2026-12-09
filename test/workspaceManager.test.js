@@ -13,6 +13,7 @@ import { runWorkerOnce } from '../runner/runnerController.mjs';
 import { runWorkerLoop } from '../runner/runnerLoop.mjs';
 import { captureWorkspaceArtifact } from '../runner/workspaceArtifacts.mjs';
 import { beginProcessRecord,readProcessRecord } from '../runner/processJournal.mjs';
+import { nativeProvider } from '../runner/providers/index.mjs';
 const projectId='0123456789abcdef01234567',repository='example/repo';
 const git=(cwd,...args)=>execFileSync('git',args,{cwd,stdio:['ignore','pipe','pipe']}).toString().trim();
 async function fixture(t) {
@@ -178,6 +179,46 @@ test('runner checkpoints a completed child without falsely completing the task',
     assert.equal(calls.length,1);
     assert.equal(fs.existsSync(path.join(workspacePaths(identity,env).dir,'checkpoints',result.checkpoint.checkpointId+'.json')),true);
     assert.equal(fs.readFileSync(path.join(workspacePaths(identity,env).checkout,'retained.txt'),'utf8'),'retain');
+});
+
+test('the opt-in native provider launches a task, submits its managed checkpoint and then completes it', async t => {
+    const { env, make, opts } = await fixture(t);
+    const identity = make();
+    const dependencySnapshot = { baseSha: identity.baseSha, signature: 'a'.repeat(64), inputs: [] };
+    const artifactId = 'b'.repeat(24), candidateId = 'c'.repeat(24), calls = [];
+    let recordedHead;
+    const outcome = { summary: 'Implemented the task', verification: 'Native fixture passed' };
+    const provider = nativeProvider({ executable: process.execPath, publishManagedArtifacts: true,
+        args: ['-e', "require('fs').copyFileSync('task.txt','result.txt')"],
+        prepare: ({ workspace, task }) => fs.writeFileSync(path.join(workspace.cwd, 'task.txt'), task.title),
+        readResult: ({ workspace }) => {
+            assert.equal(fs.readFileSync(path.join(workspace.cwd, 'result.txt'), 'utf8'), 'Implement fixture');
+            fs.unlinkSync(path.join(workspace.cwd, 'task.txt'));
+            git(workspace.cwd, 'add', 'result.txt');
+            git(workspace.cwd, 'commit', '-m', 'Complete fixture');
+            return { outcome, artifact: { handover: { summary: outcome.summary } } };
+        },
+    });
+    const session = { projectId,
+        claim: async () => ({ claimed: true, identity, dependencySnapshot, task: { title: 'Implement fixture' } }),
+        authorizeAttempt: async attempt => ({ ...await opts.authorizeAttempt(attempt), repositoryId: '123', dependencySnapshot }),
+        recordArtifact: async artifact => {
+            calls.push('record');
+            recordedHead = artifact.headSha;
+            assert.deepEqual(artifact.inputArtifactIds, []);
+            return { ...identity, ...artifact, repositoryId: '123', artifactId,
+                branch: `introsio/checkpoints/${identity.attemptId}/${artifactId}` };
+        },
+        verifyArtifact: async id => {
+            calls.push('verify and submit');
+            assert.equal(id, artifactId);
+            return { state: 'verified', artifactId, headSha: recordedHead, integration: { candidateId, state: 'building' } };
+        },
+        complete: async result => { calls.push('complete'); assert.deepEqual(result.outcome, outcome); },
+    };
+    const result = await runWorkerOnce({ session, projectId, env, fetchCommit: opts.fetchCommit, executor: provider.execute });
+    assert.deepEqual(calls, ['record', 'verify and submit', 'complete']);
+    assert.equal(result.status, 'completed');
 });
 
 for (const uncertain of ['provider', 'journal']) test(`confirmed completion cannot bypass ${uncertain} termination review`,async t=>{

@@ -1,9 +1,7 @@
 # Managed attempt workspaces
 
 These optional tools accompany the [agent setup and execution hooks](../README.md).
-The CLI can link and inspect local state; provisioning and execution require an
-authenticated trusted host. Current vendor adapters expose manual launch, and
-live provider/staging acceptance remains pending.
+The CLI links and inspects local state. An authenticated trusted host provisions and executes workspaces. Vendor discovery offers manual launch and trusted hosts can opt in to supervised native launch.
 
 ## Inspect local runner state
 
@@ -43,7 +41,15 @@ The local runner stores its registry and attempt journals under `~/.introsio/run
 
 Trusted host integrations create a transport with `createRunnerTransport({ getAccessToken })`, open a project-scoped `openRunnerSession`, and call `runWorkerOnce` with a trusted executor. The server issues a private worker credential, authorizes the exact attempt and pins the linked repository commit. `runWorkspaceProcess` provides native executable supervision for a locally trusted adapter. Vendor adapters report manual launch capability. Workspaces are retained when authority is unavailable or termination is uncertain.
 
-For managed integration runs, trusted hosts can use `runWorkerLoop` from `runner/runnerLoop.mjs`. Register actual capability tags, declared resources and launch/resume support in `openRunnerSession({ transport, projectId, profile })`, then pass the adapter's capabilities and executor to the loop. The host waits through `waitForWork` outside the model and launches only after a fresh claim. It fetches exact dependency SHAs and preserves the attempt's reserved base. Cancellation, idle timeout and offline retries are bounded. The executor must call the supplied `completeTask` and receive server confirmation to finish; otherwise the runner retains a checkpoint for review. Unsupported adapters return `manual_action_required`. See [ADR-0021](https://github.com/RASAPALLI-MAHESH/Introsio/blob/main/docs/adr/0021-dependency-scheduling-and-worker-wake.md).
+For managed integration runs, trusted hosts can use `runWorkerLoop` from `runner/runnerLoop.mjs`. Register actual capability tags, declared resources and launch/resume support in `openRunnerSession({ transport, projectId, profile })`, then pass the adapter's capabilities and executor to the loop. The host waits outside the model, claims and pins an exact workspace, and renews the lease while the executor is active. The executor receives an abort signal when authority is lost and the workspace is retained for review. Use `submitArtifact({ handover })` to publish a managed checkpoint and obtain an integration candidate before calling `completeTask`. Completion uses a private request ID for a bounded replay if the first response is lost. See [ADR-0021](https://github.com/RASAPALLI-MAHESH/Introsio/blob/main/docs/adr/0021-dependency-scheduling-and-worker-wake.md).
+
+### Supervised native launch
+
+Configure `nativeProvider` from `runner/providers/index.mjs` in the trusted host. Pass an absolute executable, a fixed argument array, and a `readResult` callback. The optional `prepare` callback receives the exact task and workspace before launch and can write the local task brief. The child runs in the attempt workspace with its isolated environment. The result reader must report the explicit `outcome` and any `completedSubtasks`. For managed work, opt in with `publishManagedArtifacts: true` and return `artifact: { handover }` for the committed changes. The adapter verifies and queues the checkpoint, then reports completion. An exit code alone only leaves a checkpoint for review.
+
+Pass `provider.execute` as the executor and `provider.capabilities` as the launch capabilities. Configure and validate the selected vendor executable and authentication on the host before enabling unattended operation. Live GitHub protection, CI and staging delivery still require the staging checks.
+
+Pass a dependent task's `taskId` to `runWorkerLoop` to review integrated prerequisites as they arrive. On each `inputs_updated` state, use the artifact IDs in `inputProgress.integrated` with `session.readArtifact(artifactId)` to read the handover. The runner waits until the server reports `ready` before claiming the task. MCP clients can use `waitForWork` with `taskId` and read the same artifacts with `getTaskArtifact`.
 
 The collector uses the same attempt journal and verifies repository, branch and base history before each scan. Reporting credentials stay in private local state and are removed from workspace listings. Integrations can supply `activityClient({ accessToken: async () => ... })` with a rotating credential source.
 

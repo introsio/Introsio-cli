@@ -84,6 +84,32 @@ test('a replay without authority cannot pin a workspace and the next claim uses 
     assert.notEqual(keys[1], keys[2]);
 });
 
+test('a lost completion response replays the exact UUID and payload while the workspace remains held', async () => {
+    const requests = [];
+    const receipt = { task: { id: taskId, completed: true }, nowReady: ['next'] };
+    const session = await openRunnerSession({ projectId, transport: { async call(name, args) {
+        if (name === 'registerWorkerSession') return { projectId, protocolVersion: 2, workerId, workerSession, expiresAt: pin.expiresAt };
+        if (name === 'claimTask') return { claimed: true, workerId, task: { id: taskId }, attempt };
+        if (name === 'pinWorkspaceAttempt') return pin;
+        if (name === 'renewWorkspaceAttempt') {
+            assert.deepEqual(args.attempt, attempt);
+            return { ...pin, expiresAt: new Date(Date.now() + 90000).toISOString() };
+        }
+        assert.equal(name, 'completeTask');
+        requests.push(args);
+        if (requests.length <= 2) throw Object.assign(new Error('Response lost'), { code: 'RUNNER_TRANSPORT_ERROR' });
+        return receipt;
+    } } });
+    const claim = await session.claim();
+    assert.ok(Date.parse((await session.renewAttempt(claim.identity)).expiresAt) > Date.parse(claim.leaseExpiresAt));
+    const completion = { outcome: { summary: 'Done' }, completedSubtasks: [taskId] };
+    await assert.rejects(session.complete(completion), /Response lost/);
+    await assert.rejects(session.complete({ outcome: { summary: 'Changed' } }), /original completion/);
+    assert.deepEqual(await session.complete(completion), receipt);
+    assert.match(requests[0].requestId, /^[0-9a-f-]{36}$/);
+    assert.deepEqual(requests, Array(3).fill(requests[0]));
+});
+
 test('wait propagates cancellation, rejects cursor rollback, and cannot overlap an attempt',async()=>{
     const controller=new AbortController();
     let cursor=3,confirm=false;
@@ -102,4 +128,23 @@ test('wait propagates cancellation, rejects cursor rollback, and cannot overlap 
     await assert.rejects(session.complete({outcome:{}}),/not confirmed/);
     await assert.rejects(session.close(),/Unresolved/);
     confirm=true;await session.complete({outcome:{}});await session.close();
+});
+
+test('a waiting runner can read an integrated artifact without a workspace claim', async () => {
+    const artifactId = 'd'.repeat(24);
+    const runner = await openRunnerSession({ projectId, transport: { async call(name, args) {
+        if (name === 'registerWorkerSession') return { projectId, protocolVersion: 2, workerId, workerSession, expiresAt: pin.expiresAt };
+        if (name === 'waitForWork') {
+            assert.equal(args.taskId, taskId);
+            return { reason: 'inputs_updated', cursor: 1, inputProgress: { integrated: [{ artifactId }] } };
+        }
+        assert.equal(name, 'getTaskArtifact');
+        assert.equal(args.projectId, projectId);
+        assert.equal(args.artifactId, artifactId);
+        assert.equal(args.section, 'summary');
+        assert.equal(args.workerSession, undefined);
+        return { handover: { summary: 'A implements the interface' } };
+    } } });
+    assert.equal((await runner.wait(0, { taskId })).reason, 'inputs_updated');
+    assert.equal((await runner.readArtifact(artifactId)).handover.summary, 'A implements the interface');
 });

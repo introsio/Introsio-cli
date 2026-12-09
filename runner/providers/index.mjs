@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { inspectWorkspace, provisionWorkspace } from '../workspaceManager.mjs';
+import { runWorkspaceProcess } from '../supervisedProcess.mjs';
 
 const PROVIDERS = Object.freeze({
     codex: 'codex', claude: 'claude', gemini: 'gemini', cursor: 'cursor',
@@ -37,5 +38,31 @@ export function manualProvider(id) {
         stop:()=>({mode:'manual',stopped:false,instructions:'Stop the agent in its own application. Preserve the workspace and report its checkpoint before releasing the lease.'}),
         resume(packet,options){return this.launch(packet,options);},
         health:(identity,env)=>inspectWorkspace(identity,env),
+    });
+}
+
+/** The host supplies a fixed native executable and an explicit outcome reader. */
+export function nativeProvider({ executable, args = [], prepare, readResult, timeoutMs, publishManagedArtifacts = false } = {}) {
+    if (typeof executable !== 'string' || !path.isAbsolute(executable) || !Array.isArray(args) ||
+        (prepare !== undefined && typeof prepare !== 'function') || typeof readResult !== 'function' || typeof publishManagedArtifacts !== 'boolean') {
+        throw new Error('A trusted native executable, argument list and result reader are required.');
+    }
+    const commandArgs = [...args];
+    return Object.freeze({
+        capabilities: Object.freeze({ launch: true, resume: false }),
+        async execute({ identity, workspace, task, signal, options, managed, submitArtifact, completeTask }) {
+            if (managed && !publishManagedArtifacts) return { status: 'managed-publication-disabled' };
+            if (prepare) await prepare({ identity, workspace, task, signal });
+            const processResult = await runWorkspaceProcess(identity, { ...options, signal, executable, args: commandArgs, timeoutMs });
+            if (processResult.status !== 'exited' || signal?.aborted) return processResult;
+            const report = await readResult({ identity, workspace, task, signal });
+            if (signal?.aborted || !report?.outcome) return processResult;
+            if (managed) {
+                if (!report.artifact?.handover) return { status: 'managed-handover-missing' };
+                await submitArtifact(report.artifact);
+            }
+            await completeTask({ outcome: report.outcome, completedSubtasks: report.completedSubtasks });
+            return processResult;
+        },
     });
 }

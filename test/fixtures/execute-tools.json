@@ -11,6 +11,7 @@
   "revokeWorkerSession",
   "claimTask",
   "pinWorkspaceAttempt",
+  "renewWorkspaceAttempt",
   "recordWorkspaceArtifact",
   "getTaskArtifact",
   "getWorkspaceAuthority",

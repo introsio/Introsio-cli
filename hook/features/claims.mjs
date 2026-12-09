@@ -41,7 +41,7 @@ const RELEASING_STATES = new Set(['blocked', 'pending']);
 /** The code the server answers when a project reset revoked this worker's claim (agentExecutionService). */
 const REVOKED_BY_RESET = 'CLAIM_REVOKED_BY_RESET';
 
-const TASK_TOOLS = new Set(['completeTask', 'updateTask', 'updateSubtask', 'undoTaskCompletion', 'claimTask', 'getTaskById', 'pauseTask']);
+const TASK_TOOLS = new Set(['completeTask', 'updateTask', 'updateSubtask', 'undoTaskCompletion', 'claimTask', 'getTaskById', 'pauseTask', 'renewWorkspaceAttempt']);
 
 /**
  * A refusal that proves this session no longer holds the task: the task is gone
@@ -53,6 +53,7 @@ function lostClaim(session, { name, args = {}, result }) {
 	const claim = session.claims[id];
 	const data = result?.data;
 	if (!claim || !data || !TASK_TOOLS.has(name)) return false;
+	if (name === 'renewWorkspaceAttempt' && args.attempt?.attemptId !== claim.attempt?.attemptId) return false;
 	if (Number(data.status) === 404) return true;
 	// The person reset the project's execution while this session held the task (its work no longer counts).
 	if (data.code === REVOKED_BY_RESET) return true;
@@ -144,6 +145,14 @@ export function applyIntrosioResult(session, { name, args = {}, result }, now) {
 				projectComplete: data.projectComplete === true,
 				rereadDenied: false,
 			};
+			return;
+		}
+		case 'renewWorkspaceAttempt': {
+			const claim = session.claims[String(args.taskId ?? '')];
+			const expiresAt = time(data.expiresAt);
+			if (claim?.attempt?.attemptId !== data.attemptId || !claim || !expiresAt || data.active !== true) return;
+			claim.expiresAt = expiresAt;
+			claim.lastWriteAt = now;
 			return;
 		}
 		case 'updateTask': {
